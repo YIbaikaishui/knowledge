@@ -27,15 +27,16 @@ Three top-level parts, all part of one "knowledge" app:
 
 - Use `uv` for all Python tooling (`.python-version` = 3.11, `[dependency-groups].dev` holds ruff). Don't add `pip`-installed deps.
 - ruff: `line-length = 100`, `B008` ignored (FastAPI's idiomatic `Depends()` in defaults).
-- No migration tooling. Tables are created at startup via `Base.metadata.create_all` (lifespan in `app/main.py`) against SQLite (`sqlite+aiosqlite:///./app.db`). Schema changes require deleting `app.db`; don't expect `ALTER TABLE` to happen.
+- No migration tooling. Tables are created at startup via `Base.metadata.create_all` (lifespan in `app/main.py`) against SQLite (`sqlite+aiosqlite:///./app.db`). Schema changes require deleting `app.db`; don't expect `ALTER TABLE` to happen. (Note: `fastgen new` projects now ship Alembic migrations; this repo's `app/` predates that and still uses `create_all` — `fastgen init alembic` can add it, but must be synced manually.)
 - Settings load from `.env` / env vars via pydantic-settings (`app/core/config.py`); all fields have working defaults.
 
 ### Module structure (fastgen)
 
 - `app/modules/__init__.py` is an **auto-maintained registry** — do not hand-edit. Scaffold new modules with `uv run fastgen make module <name>` (run from repo root; `uv run fastgen list` shows registered modules).
 - `app/core/` is generated only when missing/empty and is never overwritten, even with `--force`.
-- Every module: `model.py` (SQLAlchemy `Mapped[...]` on `app.core.database.Base`), `schemas.py` (pydantic), `service.py` (business logic raising module-specific exceptions), `router.py` (FastAPI, `prefix="/<plural>"`).
+- Every module: `model.py` (SQLAlchemy `Mapped[...]` on `app.core.database.Base`), `schemas.py` (pydantic, generated as `XBase`/`XCreate`/`XUpdate`/`XRead` with `from_attributes` on `XRead`), `service.py` (business logic raising module-specific exceptions), `router.py` (FastAPI, `prefix="/<plural>"`), plus `tests/` with an in-memory SQLite `get_session` override. Tee `xy` table prefix follows `<plural>`.
 - Router pattern: `SessionDep = Annotated[AsyncSession, Depends(get_session)]`; exceptions are caught and mapped to `HTTPException` in the router, not raised as HTTP errors from services (see `app/modules/user/router.py`).
+- `fastgen make module` idempotently syncs `main.py` to auto-mount registered routers from `app.modules` (marker `# --- fastgen: auto-mount ---`); don't remove the marker. **This repo's checked-in `app/main.py` still mounts `user_router` manually** and has not been re-synced — if you run `make module` here, it will inject the auto-mount loop.
 
 ## Frontend conventions
 
