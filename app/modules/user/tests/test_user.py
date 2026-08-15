@@ -58,7 +58,9 @@ async def test_create_and_get_user(client: AsyncClient) -> None:
 
 async def test_duplicate_email_conflict(client: AsyncClient) -> None:
     headers = await auth_headers(client)
-    await client.post("/users", json={"email": "carol@example.com", "password": "supersecret123"}, headers=headers)
+    await client.post(
+        "/users", json={"email": "carol@example.com", "password": "supersecret123"}, headers=headers
+    )
     response = await client.post(
         "/users", json={"email": "carol@example.com", "password": "supersecret123"}, headers=headers
     )
@@ -97,5 +99,4 @@ async def test_password_never_returned(client: AsyncClient) -> None:
 
 
 @pytest.mark.skip(reason="Example: pagination endpoints added once business logic grows")
-async def test_placeholder() -> None:
-    ...
+async def test_placeholder() -> None: ...

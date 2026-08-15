@@ -2,6 +2,9 @@
 
 modules: dict[str, str] = {
     "auth": "app.modules.auth",
+    "document": "app.modules.document",
+    "library": "app.modules.library",
+    "query": "app.modules.query",
     "user": "app.modules.user",
 }
 

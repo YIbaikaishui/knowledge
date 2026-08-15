@@ -28,7 +28,9 @@ class AuthService:
 
     async def register(self, session: AsyncSession, data: RegisterRequest) -> User:
         try:
-            return await UserService().create(session, UserCreate(email=data.email, password=data.password))
+            return await UserService().create(
+                session, UserCreate(email=data.email, password=data.password)
+            )
         except UserEmailTaken as exc:
             raise EmailAlreadyRegistered() from exc
 

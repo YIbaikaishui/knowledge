@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -6,11 +8,22 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "sqlite+aiosqlite:///./app.db"
+    database_url: str = "postgresql+asyncpg://knowledge:knowledge@localhost:5432/knowledge"
 
     jwt_secret: str = "change-me-please-32-bytes-or-more-randomly"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24 * 7
+
+    # hash: deterministic local vectors (tests / first run). openai: OpenAI-compatible API.
+    embedding_provider: Literal["hash", "openai"] = "hash"
+    embedding_api_key: str = ""
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimension: int = 1536
+    embedding_timeout_seconds: float = 30.0
+
+    chunk_size: int = 500
+    chunk_overlap: int = 50
 
 
 settings = Settings()

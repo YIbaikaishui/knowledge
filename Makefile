@@ -1,43 +1,59 @@
-SHELL := /bin/bash
-PNPM  := pnpm
-UV    := uv
+PYTHON ?= python
+PNPM   := pnpm
+UV     := uv
+UV_INDEX := --default-index https://pypi.org/simple
+export UV_DEFAULT_INDEX := https://pypi.org/simple
 
 WEB_DIR  := web
 APP_DIR  := app
 
-.PHONY: help setup install api web dev build lint typecheck format clean
+.PHONY: help setup install sync env db api web dev start test build lint typecheck format clean
 
 help: ## Show available targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@$(PYTHON) -c "import re,pathlib;\
+lines=pathlib.Path('Makefile').read_text(encoding='utf-8').splitlines();\
+[print(f'{m.group(1):<14} {m.group(2)}') for line in lines if (m:=re.match(r'^([a-zA-Z_-]+):.*?## (.*)$$', line))]"
 
-setup: install sync ## Install all dependencies (frontend + backend)
+setup: env db install sync ## Install deps and start PostgreSQL
+
+env: ## Copy .env.example files if missing
+	$(PYTHON) scripts/dev.py --env-only
 
 install: ## Install frontend dependencies
 	$(PNPM) --dir $(WEB_DIR) install
 
-sync: ## Sync backend dependencies
-	$(UV) sync
+sync: ## Sync backend dependencies (official PyPI, not tuna)
+	$(UV) sync $(UV_INDEX)
 
-api: ## Run the backend (FastAPI) dev server
-	$(UV) run uvicorn app.main:app --reload --port 8000
+db: ## Start PostgreSQL (Docker if available, otherwise local :5432)
+	$(PYTHON) scripts/ensure_db.py
 
-web: ## Run the frontend (Vite) dev server
+api: ## Run the backend (FastAPI) on :8000
+	$(UV) run $(UV_INDEX) uvicorn app.main:app --reload --port 8000
+
+web: ## Run the frontend (Vite) on :5173
 	$(PNPM) --dir $(WEB_DIR) dev
 
-dev: ## Run frontend + backend dev servers
-	$(MAKE) api & $(MAKE) web
+dev: env ## Run frontend + backend together
+	$(UV) run $(UV_INDEX) python scripts/dev.py
+
+start: setup dev ## One-shot: Postgres + install + start both servers
+
+test: db ## Run backend tests against Postgres
+	$(UV) run $(UV_INDEX) pytest
 
 build: ## Build the frontend for production
 	$(PNPM) --dir $(WEB_DIR) build
 
 lint: ## Lint backend (ruff)
-	$(UV) run ruff check $(APP_DIR)
+	$(UV) run $(UV_INDEX) ruff check $(APP_DIR)
 
 typecheck: ## Type-check frontend (vue-tsc)
 	$(PNPM) --dir $(WEB_DIR) exec vue-tsc -b
 
 format: ## Format backend code (ruff)
-	$(UV) run ruff format $(APP_DIR)
+	$(UV) run $(UV_INDEX) ruff format $(APP_DIR)
 
 clean: ## Remove build artifacts and virtual envs
-	rm -rf $(WEB_DIR)/dist $(WEB_DIR)/node_modules .venv
+	$(PYTHON) -c "import shutil,pathlib;\
+[shutil.rmtree(p, ignore_errors=True) for p in [pathlib.Path('web/dist'), pathlib.Path('web/node_modules'), pathlib.Path('.venv')]]"

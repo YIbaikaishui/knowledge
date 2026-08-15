@@ -10,15 +10,26 @@ dependencies = [
     "email-validator>=2.0",
     "sqlalchemy[asyncio]>=2.0.30",
     "sqlmodel>=0.0.22",
-    "aiosqlite>=0.20",
     "pydantic-settings>=2.0",
     "fastgen-cli>=0.4.0",
     "pwdlib[argon2]>=0.3.0",
     "pyjwt>=2.13.0",
+    "httpx>=0.27",
+    "asyncpg>=0.30",
+    "pgvector>=0.4",
 ]
 
 [tool.uv.sources]
 fastgen-cli = { path = "package", editable = true }
+
+[tool.uv]
+index-strategy = "first-index"
+
+# Bypass user-level mirrors (e.g. tuna) that 403 on some wheels.
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
 
 [dependency-groups]
 dev = [

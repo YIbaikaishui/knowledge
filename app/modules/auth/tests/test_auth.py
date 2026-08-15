@@ -49,12 +49,16 @@ async def test_register_duplicate_email(client: AsyncClient) -> None:
 
 async def test_login_wrong_password(client: AsyncClient) -> None:
     await client.post("/auth/register", json=REGISTER)
-    response = await client.post("/auth/login", json={"email": "alice@example.com", "password": "wrongpassword"})
+    response = await client.post(
+        "/auth/login", json={"email": "alice@example.com", "password": "wrongpassword"}
+    )
     assert response.status_code == 401
 
 
 async def test_login_unknown_user(client: AsyncClient) -> None:
-    response = await client.post("/auth/login", json={"email": "nobody@example.com", "password": "whatever123"})
+    response = await client.post(
+        "/auth/login", json={"email": "nobody@example.com", "password": "whatever123"}
+    )
     assert response.status_code == 401
 
 
