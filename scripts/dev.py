@@ -74,6 +74,8 @@ def main() -> int:
             "https://pypi.org/simple",
             "uvicorn",
             "app.main:app",
+            "--app-dir",
+            "src",
             "--reload",
             "--port",
             "8000",

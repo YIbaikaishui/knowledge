@@ -5,9 +5,9 @@ UV_INDEX := --default-index https://pypi.org/simple
 export UV_DEFAULT_INDEX := https://pypi.org/simple
 
 WEB_DIR  := web
-APP_DIR  := app
+APP_DIR  := src/app
 
-.PHONY: help setup install sync env db api web dev start test build lint typecheck format clean
+.PHONY: help setup install sync env db api web dev start test build lint typecheck format count clean
 
 help: ## Show available targets
 	@$(PYTHON) -c "import re,pathlib;\
@@ -29,7 +29,7 @@ db: ## Start PostgreSQL (Docker if available, otherwise local :5432)
 	$(PYTHON) scripts/ensure_db.py
 
 api: ## Run the backend (FastAPI) on :8000
-	$(UV) run $(UV_INDEX) uvicorn app.main:app --reload --port 8000
+	$(UV) run $(UV_INDEX) uvicorn app.main:app --app-dir src --reload --port 8000
 
 web: ## Run the frontend (Vite) on :5173
 	$(PNPM) --dir $(WEB_DIR) dev
@@ -53,6 +53,9 @@ typecheck: ## Type-check frontend (vue-tsc)
 
 format: ## Format backend code (ruff)
 	$(UV) run $(UV_INDEX) ruff format $(APP_DIR)
+
+count: ## Count frontend + backend lines of code (per subpackage)
+	$(PYTHON) scripts/count.py
 
 clean: ## Remove build artifacts and virtual envs
 	$(PYTHON) -c "import shutil,pathlib;\

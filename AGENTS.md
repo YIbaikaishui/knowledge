@@ -4,11 +4,11 @@
 
 Three top-level parts, one "knowledge" app:
 
-- `app/` — FastAPI backend (Python 3.11, async SQLAlchemy, **PostgreSQL + pgvector**).
+- `src/app/` — FastAPI backend (Python 3.11, async SQLAlchemy, **PostgreSQL + pgvector**). Standard **layered / src layout**: `api/`, `application/`, `domain/`, `infrastructure/`, `core/`. Run/import it as the `app` package via `--app-dir src` (uvicorn) / `pythonpath=["src"]` (pytest).
 - `web/` — Vue 3 + Vite 8 + Tailwind 4 + shadcn-vue frontend (pnpm).
 - `package/` — `fastgen-cli` (v0.6.0), a nest-cli-style FastAPI module scaffolder. Installed as a **local editable dependency** (`[tool.uv.sources]` in root `pyproject.toml`). It is a **git submodule** (`.gitmodules` → `https://github.com/YIbaikaishui/fastgen-cli.git`); on a fresh clone the directory is empty and `uv sync` fails until the submodule is initialized. This repo both consumes and ships it.
 
-There is no root `README.md` (`pyproject.toml` still names one).
+The root `README.md` exists but is empty (`pyproject.toml` still names it). Domain/product language lives in `CONTEXT.md` instead.
 
 ## Setup
 
@@ -34,8 +34,8 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | Copy env templates | `make env` |
 | Postgres + pgvector | `make db` (Docker, or a local server on `:5432`; no SQLite) |
 | Frontend build | `make build` / `pnpm --dir web build` |
-| Backend lint | `make lint` / `uv run ruff check app` |
-| Backend format | `make format` / `uv run ruff format app` |
+| Backend lint | `make lint` / `uv run ruff check src/app` |
+| Backend format | `make format` / `uv run ruff format src/app` |
 | Frontend typecheck | `make typecheck` / `pnpm --dir web exec vue-tsc -b` |
 | App tests | `make test` / `uv run pytest` |
 | Package tests | `cd package && uv run pytest` |
@@ -43,7 +43,7 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | List modules | `uv run fastgen list` |
 | Scaffold a module | `uv run fastgen make module <name>` (from **repo root**) |
 
-`make lint` / `make format` cover `app/` only.
+`make lint` / `make format` cover `src/app/` only.
 
 ## Git & version control
 
@@ -57,10 +57,10 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 - Use `uv` for all Python tooling (`.python-version` = 3.11). Dev tools (ruff, pytest, httpx) live in `[dependency-groups].dev`. Don't add `pip`-installed deps.
 - ruff: `line-length = 100`, `B008` ignored (FastAPI's idiomatic `Depends()` in defaults).
 - **No Alembic in this app.** Tables are created at startup via `prepare_schema` / `Base.metadata.create_all` against PostgreSQL (`postgresql+asyncpg://knowledge:knowledge@localhost:5432/knowledge`). Enable pgvector with `CREATE EXTENSION vector` and an HNSW index in `init_db()`. Schema resets: drop the Docker volume (`docker compose down -v`) or the `knowledge` database; don't expect `ALTER TABLE`. `uv run fastgen init alembic` can add migrations, but do not introduce them unless asked.
-- `sqlmodel` is in root dependencies; **models use SQLAlchemy `Mapped[...]` on `app.core.database.Base`**, not SQLModel. Match that.
-- Settings: pydantic-settings in `app/core/config.py` (`.env` / env vars). Copy root `.env.example` locally. Default `DATABASE_URL` is Postgres; there is **no SQLite** (aiosqlite is not a dependency).
-- Passwords: `pwdlib` argon2 via `app/core/security.py`. JWTs: PyJWT HS256, `sub` is the user id as a string.
-- Auth dependency: `CurrentUser` in `app/modules/user/dependencies.py` (`OAuth2PasswordBearer`, `tokenUrl="/auth/login"`). Login itself is a **JSON** body (`email` + `password`), not OAuth2 form data — Swagger's password-flow "Authorize" will not match the real login endpoint.
+- `sqlmodel` is in root dependencies; **models use SQLAlchemy `Mapped[...]` on `app.infrastructure.database.Base`**, not SQLModel. Match that.
+- Settings: pydantic-settings in `src/app/core/config.py` (`.env` / env vars). Copy root `.env.example` locally. Default `DATABASE_URL` is Postgres; there is **no SQLite** (aiosqlite is not a dependency).
+- Passwords: `pwdlib` argon2 via `src/app/core/security.py`. JWTs: PyJWT HS256, `sub` is the user id as a string.
+- Auth dependency: `CurrentUser` in `src/app/api/deps.py` (`OAuth2PasswordBearer`, `tokenUrl="/auth/login"`). Login itself is a **JSON** body (`email` + `password`), not OAuth2 form data — Swagger's password-flow "Authorize" will not match the real login endpoint.
 - No CORS middleware. FastAPI has **no `/api` prefix**; routes are `/health`, `/auth`, `/users`, `/libraries`, `/documents`, `/queries`.
 
 ### HTTP surface
@@ -76,14 +76,23 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | POST/GET/DELETE | `/documents` | Bearer |
 | POST | `/queries` | Bearer → ranked **Chunks** |
 
-### Module structure (fastgen)
+### Module structure (vertical slices)
 
-- `app/modules/__init__.py` is an **auto-maintained registry** — do not hand-edit. Scaffold with `uv run fastgen make module <name>` from repo root.
-- `app/core/` is generated only when missing/empty and is never overwritten, even with `--force`.
-- Every module: `model.py` (`__tablename__` = plural of the feature), `schemas.py` (`XBase` / `XCreate` / `XUpdate` / `XRead` with `from_attributes` on `XRead`), `service.py` (business logic raising module-specific exceptions), `router.py` (`prefix="/<plural>"`), `__init__.py` exporting `router`, plus `tests/`.
-- Registered today: `auth` (`/auth`), `user` (`/users`), `library` (`/libraries`), `document` (`/documents`), `query` (`/queries`). `auth` and `query` have no `model.py`; `document` owns both `documents` and `chunks`.
-- Router pattern: `SessionDep = Annotated[AsyncSession, Depends(get_session)]`. Services raise domain exceptions; routers map them to `HTTPException` (see `app/modules/user/router.py`). Do not raise HTTP errors from services.
-- `fastgen make module` idempotently syncs `app/main.py` to auto-mount registered routers (marker `# --- fastgen: auto-mount (do not remove) ---`). `main.py` is **already on that loop** — don't add manual `include_router` calls, and don't remove the marker.
+The backend uses a **vertical-slice / layered hybrid** under `src/app/`: shared infrastructure and config live at the top level, while each business domain is its own **module** (`modules/<domain>/`) that is itself layered. Cross-module imports are allowed within the app.
+
+- Top-level shared:
+  - `core/` — cross-cutting, framework-agnostic config (`config.py`) and security (`security.py`). `app.core.config.settings` is the only settings object.
+  - `infrastructure/` — low-level cross-domain adapters: `database.py` (`Base`, `engine`, `async_session`, `get_session`, `SessionDep`, `prepare_schema`, `init_db`), `vector.py` (pgvector `EmbeddingVector`), `embeddings.py` (hash/openai providers), `chunking.py` (`split_text`).
+- `modules/` — one folder per business domain (`auth`, `user`, `library`, `document`, `query`). Each module internally follows layered / ports-adapters:
+  - `domain/` — entity `model.py` + repository `repository.py` `Protocol`. **No I/O or framework imports** (except SQLAlchemy `Base` for models). `__tablename__` = plural of the feature; `document/domain/model.py` also owns `Chunk`.
+  - `application/` — use cases + DTOs: `schemas.py` (`XBase`/`XCreate`/`XUpdate`/`XRead` with `from_attributes` on `XRead`) and `*_service.py`. Services raise domain exceptions (`UserError` subclasses, etc.); **do not raise HTTP errors here**. Services take repository ports via constructor (e.g. `DocumentService.from_repositories(...)`).
+  - `infrastructure/` — `Sql*Repository` implementations of that module's port(s).
+  - `api/` — FastAPI only: `router.py` (`prefix="/<plural>"`) maps domain exceptions to `HTTPException` and wires `SessionDep`/repo → service. `user/api/deps.py` defines shared `CurrentUser` (JWT via `get_session`); other modules import it from there.
+- `main.py` — builds the `app`; routers are mounted **explicitly** via `include_router` (no auto-registry).
+
+Cross-module wiring today: `auth` → `user` (service/schemas/`CurrentUser`); `document` and `query` → `library` (service/repo).
+
+This project was previously a flat `fastgen-cli` `app/modules/` layout with an auto-maintained registry. That registry is **gone** — do not reintroduce module-style auto-mounting or hand-edit any registry. `fastgen` tooling is still a local editable dependency but is no longer the canonical way to add backend features; follow the vertical-slice structure above instead.
 
 ### RAG (ingest + retrieve)
 
@@ -91,22 +100,24 @@ v1 has no LLM generation. Product language is in `CONTEXT.md` (**Library** / **D
 
 - A **User** owns **Libraries** (default library is created on first list/ingest). **Documents** belong to one **Library**. **Chunks** are an implementation detail of ingest — no `/chunks` API.
 - Ingest: `POST /documents` with `{title, content, library_id?}`. Query: `POST /queries` with `{q, library_id?, top_k?}`. All require Bearer auth; isolation is per library owner.
-- Embeddings: `app/core/embeddings.py`. Default `EMBEDDING_PROVIDER=hash` (deterministic, for tests/first run). Set `openai` plus `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` for real semantic search (OpenAI-compatible, including Ollama).
+- Embeddings: `app/infrastructure/embeddings.py`. Default `EMBEDDING_PROVIDER=hash` (deterministic, for tests/first run). Set `openai` plus `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` for real semantic search (OpenAI-compatible, including Ollama).
 - PostgreSQL + pgvector is required (`make db`). Embeddings live in a `vector` column; retrieval uses cosine distance (`<=>`). `create_all` plus `CREATE EXTENSION vector` and an HNSW index run in `init_db()`.
-- Do not add a `chunk`, `embedding`, or `rag` module. Do not put LLM calls in v1 `QueryService`.
+- Do not add a `chunk`, `embedding`, or `rag` domain feature (they are infrastructure/application concerns only). Do not put LLM calls in v1 `QueryService`.
 
 ### Tests
 
-- Tests use the same Postgres database `knowledge`. Fixtures live in `app/conftest.py`: drop/create schema per test, override `get_session`. Postgres must be up (`make db` / `make test` starts it). `make test` rebuilds tables in `knowledge`.
-- Hit the ASGI app with `httpx.AsyncClient` + `ASGITransport`. Protected routes: register → login → `Authorization: Bearer <token>` (see `auth_headers` in `app/modules/user/tests/test_user.py`).
+- Tests use the same Postgres database `knowledge`. Fixtures live in `src/app/conftest.py`: drop/create schema per test, override `get_session`. Postgres must be up (`make db` / `make test` starts it). `make test` rebuilds tables in `knowledge`.
+- Hit the ASGI app with `httpx.AsyncClient` + `ASGITransport`. Protected routes: register → login → `Authorization: Bearer <token>` (see `auth_headers` in `src/app/tests/test_user.py`).
 
 ## Frontend conventions
 
 - Vue 3 + TypeScript: SFCs use `<script setup lang="ts">`. Pinia (`web/src/stores/`), Vue Router (`web/src/router/index.ts`).
 - Vite aliases `@` → `web/src`. Shared axios instance: `web/src/lib/http.ts`, `baseURL` = `VITE_API_BASE_URL` (default `/api`). Keep frontend calls on relative `/api` paths.
+- Auth token: stored in `localStorage` under `knowledge_access_token` (`web/src/lib/auth-token.ts`). `http.ts` injects it as a `Bearer` header and, on any non-login 401, clears it and redirects to `/login`.
 - Vite proxies `/api` → `http://localhost:8000` and **strips the `/api` prefix** so `/api/libraries` hits backend `/libraries`.
 - `web/.env` is gitignored; copy `web/.env.example` locally if needed.
 - shadcn-vue (`components.json`: style `reka-vega`, base color `zinc`, icons `lucide`). UI primitives live in `web/src/components/ui/` (reka-ui). `cn()` is `web/src/lib/utils.ts`. Add new shadcn components into `ui/`; app views go in `web/src/views/`.
+- Per-resource API wrappers in `web/src/api/*.ts` (thin typed calls over the shared `http` instance) + shared response types in `web/src/types/` + feature composables in `web/src/composables/` (`useWiki.ts` owns the wiki page's state). Feature UI (dialogs) lives in `web/src/components/wiki/`.
 - Tailwind 4 via `@tailwindcss/vite`; tokens live in `web/src/style.css` (no `tailwind.config.js`).
 
 ### Admin shell & ProTable

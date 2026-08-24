@@ -41,8 +41,8 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-pythonpath = ["."]
-testpaths = ["app"]
+pythonpath = ["src"]
+testpaths = ["src/app"]
 
 [tool.ruff]
 line-length = 100
