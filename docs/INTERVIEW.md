@@ -2,7 +2,7 @@
 
 > 代码：`src/app/`（FastAPI 后端 7,242 行）、`web/`（Vue 3 控制台）、`src/app/eval_cli.py`（评测 CLI）
 > 规范：`docs/specs/M1`–`M4` · 路线图摘要：[`ROADMAP.md`](specs/ROADMAP.md) · 实测基线：[`benchmarks/retrieval-baseline.md`](benchmarks/retrieval-baseline.md)
-> 本文所有数字来自本机实跑（`docs/benchmarks/retrieval-baseline.md`），**hash 演示模式**的结果都单独标注，不伪装成语义能力。
+> 本文所有数字来自本机实跑（`docs/benchmarks/retrieval-baseline.md`），**hash 演示模式**的结果都单独标注，不伪装成语义能力；真实 LLM 问答已用本机 Magpie 网关的 `opendesign/deepseek-v4.1-flash` 端到端实测（§4.3），真实 embedding 因本机暂无可用模型仍未采集。
 
 ## 1. 一句话定位
 
@@ -169,18 +169,31 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (60 + rank_r(d))     k = 60
 
 `--mode direct` 每轮在全新临时 schema 里建表，维度从 1536 换到 768 无需清业务库。**在拿到真实模型数字之前，这些只是预期，不能当作已证实的结论。**
 
+**2026-12-26 核查状态**：本机 Magpie 网关 `/v1/models?kind=embedding` 只有 3 个 embedding 模型，全部属于当前不可用的 OpenCode Go 账户（403）；其余已配置供应商、局域网节点与本机 Ollama（未安装）均无可用 embedding 模型。因此本节仍是预期，不是结论；核查明细见基线文档「真实模型联调记录」。
+
+### 4.3 真实 LLM 问答联调（已实测，2026-12-26）
+
+通过本机 Magpie 的 OpenAI 兼容网关接入真实 chat 模型 `opendesign/deepseek-v4.1-flash`，对真实运行的 API + 临时用户/知识库实测 `POST /queries/ask`：
+
+- **回答与引用**：默认 `hybrid` 模式 **4.36s** 返回 `mode="llm"`、`retrieval_mode="hybrid"`、`notice=null`；回答同时标注 `[1]`（灰度 SOP）与 `[2]`（错误率与回滚阈值），要点均能在被引用分块原文中找到；`keyword` 模式 **2.15s** 同样 `llm` 作答。
+- **引用可回查**：`citations` 与 `hits` 一一对应（`ref` 连续、`document_id / title / chunk_index / score` 逐项相等）；多分块文档（3 块）中，关键事实位于第 2 块时 `citations[0].chunk_index == 1`，与 `GET /documents/{id}/chunks` 中对应分块原文一致。
+- **前端冒烟**：ego-browser 实测 QueryDialog「AI 问答」拿到带 `[1]`/`[2]` 的真实回答；点击引用卡片后打开文档查看器并高亮对应分块（多分块文档准确高亮 `data-chunk-index=1`，即分块 #2）。
+- **兼容字段**：推理型模型在 `message` 中附带 `reasoning_content`，`content` 仍为字符串，客户端无需改动；应用不发送 `max_tokens`，避免推理 token 耗尽预算返回空 `content`。
+
+**能说明**：真实模型的问答链路、引用编号与分块映射、前端呈现是通的。**不能说明**：答案忠实度/幻觉率的系统性水平（样本小，未做批量评测）。
+
 ## 5. 已知局限与演进方向
 
 | 局限 | 现状 | 下一步 |
 | --- | --- | --- |
 | 评测规模小 | 17 篇 / 30 条，单标注者；置信区间宽 | 扩到 100+ 文档与跨标注者一致性（Cohen's κ） |
-| 只有 hash 实测 | 语义能力未验证 | 配真实 embedding 重跑并把数字写回基线文档；在 CI 里跑真实模型的可选任务 |
+| 只有 hash 实测 | 语义能力未验证；2026-12-26 核查本机 Magpie 与本机 Ollama 均无可用 embedding 模型 | 配真实 embedding 重跑并把数字写回基线文档；在 CI 里跑真实模型的可选任务 |
 | 关键词路全表扫描 | 纯 SQL 表达式，大库慢 | 规模上来后启用 `pg_trgm` GIN 或 `tsvector` 列（本机 PG17 已确认可创建 `pg_trgm 1.6`） |
 | 无迁移工具 | 幂等 DDL 只能加列 | 出现改列/搬数据需求时引入 Alembic（届时已有真实数据结构，迁移更可控） |
 | 记忆无自动抽取 | 只能手工 / MCP 写入，L0→L1 需人 | 增加带人工确认的 LLM 蒸馏与相似度去重；访问衰减与过期清理 |
 | 无多租户 | 隔离边界是"用户拥有知识库" | 引入组织/团队层，Key 绑定团队与作用域 |
 | 无分布式/多副本 | 单机 PostgreSQL | 读写分离、pgvector 索引重建策略、检索服务独立拆分 |
-| 作答质量未评测 | M4 只评检索排序 | 增加答案忠实度（引用是否支撑结论）与幻觉率评测 |
+| 作答质量未评测 | 真实 LLM 带引用作答已端到端冒烟（引用可回查），但无系统评测 | 增加答案忠实度（引用是否支撑结论）与幻觉率评测 |
 | 前端仍是控制台 | 无移动端、无协作 | 暂不做，保持单用户控制台定位 |
 
 **面试里最稳的收尾**：这个项目的价值不在"用了多少技术"，而在**每个选择都留了可验证的口子**——M4 把"混合检索更好"变成一张能重跑的表，并且诚实地指出 hash 下它甚至更差。能讲清"我的数字在什么条件下不成立"，比背指标更有说服力。

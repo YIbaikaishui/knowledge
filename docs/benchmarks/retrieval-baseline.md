@@ -4,6 +4,7 @@
 > 采集命令：`uv run python src/app/eval_cli.py --mode direct`
 > 采集环境：本机 PostgreSQL 17 + pgvector，`EMBEDDING_PROVIDER=hash`、`EMBEDDING_DIMENSION=1536`
 > 复现性：数据集 sha256 `8700a2cd89ef`；hash 模式确定性，连续两次运行数字完全一致。
+> 真实模型联调记录（2026-12-26）：LLM 带引用作答已用真实模型端到端实测；本机暂无可用 embedding 模型，真实语义对比见文末「真实模型联调记录」。
 
 ## ⚠️ 先读这一段：这份数字能说明什么、不能说明什么
 
@@ -116,3 +117,54 @@ KNOWLEDGE_API_URL=http://localhost:8000 KNOWLEDGE_API_KEY=kb_your_api_key_here \
 - 标注是文档级二元相关，不区分"部分相关"；NDCG 因此是二元简化版。
 - 查询是单人标注的，存在主观偏差；`note` 字段记录了每条的标注理由，改标注需要同步更新数据集 sha256。
 - 只在单一 embedding 维度、单一 RRF `k=60` 下测过；调整候选池与 `k` 后应重跑本命令对比。
+
+## 真实模型联调记录（2026-12-26）
+
+> 目的：把「真实 LLM 带引用作答」与「真实 embedding 语义检索」两条链路分别落到可复现的实测上。结论先行：**LLM 问答已用真实模型端到端跑通；embedding 在本机核查后没有可用模型，M4 真实语义对比仍缺数据，不编造数字。**
+> 安全：本文不记录任何 API Key、凭据或带密钥的 URL；本地凭据只存在于未提交的 `.env`。
+
+### 1. 模型来源探测（本机 Magpie 网关 + 本机 Ollama）
+
+- **Chat/LLM（可用）**：本机 Magpie 的 OpenAI 兼容网关（`/v1`，回环地址）`GET /v1/models` 暴露 19 个 chat 模型。用与应用一致的请求体（system + user、`temperature=0.2`、不设 `max_tokens`）实测，以下模型返回 200 且 `choices[0].message.content` 为非空字符串：
+
+  | 模型 ID | 首包耗时（短问答） | 备注 |
+  | --- | --- | --- |
+  | `opendesign/deepseek-v4.1-flash` | ~1.8s，`finish_reason=stop` | **本次联调选用**；同时返回 `reasoning_content` 字段 |
+  | `opendesign/deepseek-v4.1-flash-eco` | ~2.1s，`finish_reason=stop` | 同样带 `reasoning_content` |
+  | `macmini-8788/sn-deepseek-v4-1-flash-1214` | ~1.8s，`finish_reason=stop` | 无推理字段 |
+  | `workbuddy-ai/kimi-k3.2-flash` | ~1.5s，`finish_reason=stop` | 带 `reasoning_content` |
+
+  `opencode-go/*` 的两个 chat 模型返回 403（账户订阅失效 / 该账户不服务该模型），未采用。
+
+- **Embedding（不可用）**：逐项核查结果如下，均不可用：
+  - Magpie 网关 `GET /v1/models?kind=embedding` 只列出 3 个 embedding 模型，全部属于 `opencode-go`：`text-embedding-3-small`、`qwen3-embedding-8b`、`gemini-embedding-2`；调用 `POST /v1/embeddings` 均返回 403（该账户当前不服务这些模型，订阅失效）。
+  - Magpie 已配置的其余供应商模型目录里没有 embedding 模型；对持有凭据且可能提供 embedding 的上游逐一探测：某 OpenAI 兼容中转站返回 503 `model_not_found`（无可用通道）；百度千帆返回 401（Token Plan key 不允许该请求）；火山方舟返回 401（key 未激活）；月之暗面返回 429（账户欠费挂起）；局域网 Mac mini 节点返回 403（`embeddings is disabled`）；MacBook Air 的 Ollama 风格端点返回 502（不可达）。
+  - 本机 Ollama：未安装（无 `ollama` 可执行文件、`127.0.0.1:11434` 无监听、本地模型目录为空）。
+
+  因此本机当前**没有可用的 OpenAI 兼容 embedding 模型**；`EMBEDDING_PROVIDER` 保持 `hash`，上文的 hash 基线仍是唯一实测的检索数据。拿到可用 embedding 后，按「用真实 embedding 一键重跑」一节的命令即可补齐三路对比。
+
+### 2. 真实 LLM 问答实测（POST /queries/ask）
+
+配置：`LLM_BASE_URL` 指向本机 Magpie 网关 `/v1`，`LLM_MODEL=opendesign/deepseek-v4.1-flash`，`LLM_TIMEOUT_SECONDS` 保持默认 60s；`EMBEDDING_PROVIDER=hash`。使用真实运行的 API 进程 + 临时注册用户/知识库（测完删除，数据库无残留）。
+
+| 用例 | 请求 | 结果 |
+| --- | --- | --- |
+| 两篇文档联合作答 | `POST /queries/ask`，默认 `mode=hybrid`，`top_k=5`，问「灰度发布第一步把流量切到多少，观察多久？如果错误率超过阈值应该怎么处理？」 | 200，**4.36s**，`mode="llm"`、`retrieval_mode="hybrid"`、`notice=null`；回答同时引用 `[1]`（灰度 SOP）与 `[2]`（错误率与回滚阈值），要点（5%、10 分钟、1%、30 秒内回滚）均能在被引用分块原文中找到 |
+| 同一问题走 `mode=keyword` | 同上，`mode="keyword"` | 200，**2.15s**，`mode="llm"`、`retrieval_mode="keyword"`，引用 `[1]`、`[2]` |
+| 多分块文档的 `chunk_index` 映射 | 1352 字符文档切成 3 块（500 / 500 / 452），关键事实「蓝绿切换冷却期 45 分钟」位于第 2 块；问「蓝绿切换的冷却期是多久？」 | 200，`mode="llm"`；`citations[0]` 为 `chunk_index=1`（非 0），与 `hits[0].ordinal` 一致，且 `GET /documents/{id}/chunks` 中 `chunk_index=1` 的原文包含该事实 |
+
+校验口径：
+
+- `citations` 与 `hits` 一一对应：`ref` 从 1 连续递增，`document_id / title / chunk_index / score` 逐项相等；回答中出现的每个 `[n]` 都在 `citations` 范围内。
+- 把每个被引用编号回查到 `GET /documents/{document_id}/chunks`，对应 `chunk_index` 的分块原文与命中片段 `content` 完全一致。
+- 兼容字段观察：推理型模型会在 `message` 中附带 `reasoning_content`，`content` 仍为字符串，现有客户端只读取 `content`，无需改动；若调用方人为把 `max_tokens` 压得很小，推理 token 会先耗尽预算导致 `content=null`（`finish_reason=length`）。本应用不发送 `max_tokens`（默认 60s 超时），未触发该情况。
+
+### 3. 前端 QueryDialog 真实 AI 问答冒烟
+
+真实浏览器（ego-browser）对运行中的前端 + 后端走了一遍：临时账号登录 → Wiki 页打开「检索知识库」→ 切到「AI 问答」Tab（弹窗显示「AI 问答已启用：opendesign/deepseek-v4.1-flash」）→ 输入问题 → 收到带 `[1]`/`[2]` 的真实回答与两张引用卡片 → 点击「查看《错误率与回滚阈值》分块 #1」后弹出文档查看器并停留在「分块预览」Tab，对应分块高亮。多分块场景下，点击「查看《多分块运维手册》分块 #2」后高亮的是 `data-chunk-index=1` 的分块（内容含「45 分钟」），分块 #1 / #3 未高亮。测试数据（临时用户、文档、知识库）已删除。
+
+### 4. 结论与遗留
+
+- ✅ 真实 LLM 带引用作答：API 层与前端弹窗均实测通过，引用编号与 `citations` / `chunk_index` 能准确回查原文档分块。
+- ⛔ 真实 embedding / M4 三路对比：本机当前无可用 embedding 模型，**未采集**真实语义数据；hash 基线仅作管线对照，不作为语义能力证据。
+- 下一步：任一可用的 OpenAI 兼容 embedding 端点（云端或本机 Ollama）就绪后，配置 `EMBEDDING_PROVIDER=openai` 并重跑 `--mode direct`，把真实数字补进本文，再决定是否需要调 RRF `k`、候选池或中文关键词打分。
