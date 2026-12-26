@@ -1,6 +1,6 @@
 # Knowledge
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）；项目偏好、决策与原子事实可通过 **Chat Memory**（M3）分层写入并复用同一套混合检索召回。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 / M2 / M3 规范见 `docs/specs/`。
+个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）；项目偏好、决策与原子事实可通过 **Chat Memory**（M3）分层写入并复用同一套混合检索召回；检索效果可用 **评测 CLI**（M4，Recall@K / HitRate@K / MRR@K / NDCG@K）在黄金数据集上量化回归。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1–M4 规范见 `docs/specs/`，面试向架构总览见 [`docs/INTERVIEW.md`](docs/INTERVIEW.md)。
 
 ## 功能概览
 
@@ -9,7 +9,8 @@
 - **MCP Server**：`src/app/mcp_server.py` 用纯标准库 JSON-RPC 2.0 over stdio 实现 MCP 协议，通过 HTTP 代理后端 API，暴露 7 个工具：知识库 `list_libraries`、`search_knowledge`、`ask_knowledge`、`get_document_chunks`，以及 Chat Memory `save_memory`、`search_memory`、`list_memories`；Claude Code / Codex 可直接挂载。
 - **Chat Memory（M3 分层事实记忆）**：`/memories` 接口与 `memories` 表按用户隔离保存分层记忆——L0 原始 `raw`、L1 原子事实 `fact`（默认）、L2 稳定 `preference` / `decision`，带 `scope`（如项目名或 `global`）、`tags` 与可溯源 `source_ref`。`POST /memories/search` 复用 M1 的关键词打分与 RRF（k=60）融合，支持 `hybrid` / `vector` / `keyword` 并返回 `matched_by` 等可解释字段；前端「资产管理 → Chat_Memory」（`/chat-memory`）支持按 scope / layer 筛选、卡片式新建 / 编辑 / 删除与带「向量+关键词」来源标记的检索弹窗。本轮只做手工 / HTTP / MCP 写入与检索，不做 LLM 自动抽取。
 - **项目文档增量同步（M2）**：`POST /documents/sync` 按 `(library_id, source_path)` 与 `content_hash`（SHA-256）对比仓库文件清单，新增 / 变更才切块与 embedding，未变化零开销；`src/app/sync_cli.py` 纯标准库扫描目录、只上传 POSIX 相对路径，支持 `--dry-run`、`--prune`、`--json`、`--library`、`--ignore`、`--include-ext`。
-- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)，M2 增量同步规范见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)，M3 Chat Memory 规范见 [`docs/specs/M3-chat-memory.md`](docs/specs/M3-chat-memory.md)。
+- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)，M2 增量同步规范见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)，M3 Chat Memory 规范见 [`docs/specs/M3-chat-memory.md`](docs/specs/M3-chat-memory.md)，M4 评测基准规范见 [`docs/specs/M4-eval-benchmark.md`](docs/specs/M4-eval-benchmark.md)；面试向架构总览（模块职责、技术取舍、实测数字、已知局限）见 [`docs/INTERVIEW.md`](docs/INTERVIEW.md)。
+- **检索评测（M4）**：`eval/dataset.json` 是 17 篇短文档 + 30 条分层查询（`exact_code` / `keyword_cn` / `paraphrase` / `cross_doc`）的黄金数据集；`src/app/eval_cli.py`（零新增依赖）计算文档级 `Recall@K` / `HitRate@K` / `MRR@K` / `NDCG@K`，支持 `--mode direct`（临时 PostgreSQL schema 内走真实入库与检索链路，跑完即删，不碰业务数据）与 `--mode http`（对运行中的 API 用临时知识库复评），输出 Markdown 表格或 `--json`。本机 hash 演示模式基线（含"为什么 hybrid 反而更低"的分析）见 [`docs/benchmarks/retrieval-baseline.md`](docs/benchmarks/retrieval-baseline.md)。
 - **Wiki 知识库工作台**（`/wiki`）
   - 导入文档：粘贴文本，或拖拽/选择 `.txt` / `.md` / `.markdown` / `.json` / `.csv` 文件直传（UTF-8，≤ 2 MB，默认标题取文件名去扩展名）。
   - 知识库管理：新建、重命名、删除非默认知识库（删除带二次确认，会级联删除其中的文档与切片）；默认知识库受保护，不可重命名或删除。
@@ -428,6 +429,45 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 - 所有 `/users` 接口都是自助语义：`GET /users` 只返回当前登录用户；`GET/PATCH/DELETE /users/{id}` 只能操作自己，操作他人账号返回 403，用户不存在返回 404。
 - `POST /users` 不再允许已登录用户代建账号，固定返回 403；账号统一通过公开的 `POST /auth/register` 创建。
 - 文档、知识库、检索结果均按当前用户隔离，访问他人资源返回 404。
+
+### 检索评测 CLI（M4）
+
+`eval/dataset.json` 是黄金数据集：17 篇短文档（每篇 ≤ 500 字符，默认切块下正好一块）+ 30 条查询，按 `exact_code` / `keyword_cn` / `paraphrase` / `cross_doc` 四类分层标注。`src/app/eval_cli.py` 零新增依赖，指标粒度为**文档**（同一文档的多个切片只保留首次出现的名次）：
+
+| 指标 | 定义 |
+| --- | --- |
+| `Recall@K` | 相关文档 ∩ top-K 的条数 ÷ 相关文档总数 |
+| `HitRate@K` | top-K 命中至少一个相关文档为 `1`，否则 `0` |
+| `MRR@K` | 第一个相关文档名次的倒数；未命中为 `0` |
+| `NDCG@K` | 二元相关性简化版：`DCG / IDCG`，`IDCG` 按 `min(相关文档数, K)` 个理想名次 |
+
+```bash
+# 默认：本地临时 schema 内建表入库，走真实 DocumentService / QueryService，
+# 结束自动 DROP SCHEMA，不写业务数据
+uv run python src/app/eval_cli.py
+
+# 只对比部分模式 / K，输出 JSON 到文件
+uv run python src/app/eval_cli.py --modes keyword,hybrid --ks 1,5,10 --json --output eval/latest.json
+
+# 对运行中的 API 复评（临时知识库，跑完删除；--keep-library 可保留排查）
+KNOWLEDGE_API_URL=http://localhost:8000 KNOWLEDGE_API_KEY=kb_your_api_key_here \
+  uv run python src/app/eval_cli.py --mode http
+```
+
+| 参数 / 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `--mode {direct,http}` | `direct` | `direct` 用本地 PostgreSQL 临时 schema；`http` 走 `KNOWLEDGE_API_URL` + `KNOWLEDGE_API_KEY` |
+| `--dataset PATH` | `eval/dataset.json` | 黄金数据集；结构不合格退出码 2 |
+| `--modes M[,M...]` | `vector,keyword,hybrid` | 要对比的检索模式 |
+| `--ks K[,K...]` | `1,3,5,10` | 指标 K 值（最大同时作为检索深度，≤ 50） |
+| `--json` / `--output PATH` | — | 输出 JSON / 同时写文件 |
+| `--database-url` | `DATABASE_URL` | direct 模式的数据库连接串 |
+| `--url` / `--api-key` | `KNOWLEDGE_API_URL` / `KNOWLEDGE_API_KEY` | http 模式的目标与凭据（`kb_` 走 `X-API-Key`，其他走 Bearer） |
+| `--keep-library` | 关 | http 模式保留临时知识库 |
+
+- **绝不污染业务数据**：direct 模式用 `m4_eval_<12 位十六进制>` 临时 schema + schema 限定建表（不调用 `prepare_schema`，避免未限定的 `ALTER TABLE` 落到 `public`），`finally` 中校验名字后 `DROP SCHEMA ... CASCADE`；报告记录运行前后 `public` 行数快照。http 模式只写临时知识库并在结束时删除。
+- **诚实原则**：`EMBEDDING_PROVIDER=hash` 时报告强制标注"仅代表伪随机向量基线，真实语义优势需在配置真实 embedding 后重跑同一命令复现"，混合诊断标为"不具备判定意义（hash）"。
+- 本机实测基线与分析见 [`docs/benchmarks/retrieval-baseline.md`](docs/benchmarks/retrieval-baseline.md)，完整契约见 [`docs/specs/M4-eval-benchmark.md`](docs/specs/M4-eval-benchmark.md)。
 
 ## 配置（`.env`）
 

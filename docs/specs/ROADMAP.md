@@ -1,6 +1,6 @@
 # 知识库架构路线图（对标 WeKnora / TencentDB-Agent-Memory）
 
-> 状态：M1、M2、M3 已落地（分别见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)、[M2-doc-sync-cli.md](./M2-doc-sync-cli.md)、[M3-chat-memory.md](./M3-chat-memory.md)），M4 为规划。
+> 状态：M1、M2、M3、M4 全部落地（分别见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)、[M2-doc-sync-cli.md](./M2-doc-sync-cli.md)、[M3-chat-memory.md](./M3-chat-memory.md)、[M4-eval-benchmark.md](./M4-eval-benchmark.md)）。实测基线与取舍总结见 [retrieval-baseline.md](../benchmarks/retrieval-baseline.md) 与 [INTERVIEW.md](../INTERVIEW.md)。
 > 适用范围：`knowledge` 应用（FastAPI + PostgreSQL/pgvector + Vue 3）。
 
 ## 1. 背景与对标
@@ -95,18 +95,23 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
                                             │ chunks / api_keys  │
                                             │ memories (M3)      │
                                             └────────────────────┘
+
+┌──────────────────────────── 旁路工具（纯标准库） ───────────────────────────┐
+│ src/app/sync_cli.py  → POST /documents/sync（M2 增量同步）                   │
+│ src/app/eval_cli.py  → 临时 schema / 临时知识库（M4 检索评测，跑完即删）       │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## 4. 四阶段路线图
 
 | 阶段 | 主题 | 状态 | 一句话目标 |
 | --- | --- | --- | --- |
-| **M1** | Hybrid Search + API Key + MCP Server | **本次落地** | 检索从"只有向量"升级为可解释的混合检索；外部 Agent 可以凭 API Key 通过 MCP 直接查知识库 |
+| **M1** | Hybrid Search + API Key + MCP Server | **已落地** | 检索从"只有向量"升级为可解释的混合检索；外部 Agent 可以凭 API Key 通过 MCP 直接查知识库 |
 | M2 | 项目文档增量同步 CLI | **已落地**（见 [M2-doc-sync-cli.md](./M2-doc-sync-cli.md)） | 一条命令把仓库里的文档/代码说明按内容哈希增量同步进知识库 |
 | M3 | Chat Memory | **已落地**（见 [M3-chat-memory.md](./M3-chat-memory.md)） | 把项目偏好、决策与原子事实沉淀为可分层的记忆，复用混合检索，并通过 MCP 供编码 Agent 读写 |
-| M4 | 评测集 Recall@K & MRR | 规划 | 用黄金查询集量化向量/关键词/混合三种模式，回归可度量 |
+| M4 | 评测基准 Recall@K & MRR | **已落地**（见 [M4-eval-benchmark.md](./M4-eval-benchmark.md)） | 用黄金查询集量化 vector / keyword / hybrid 三种模式，回归可度量 |
 
-### M1 — Hybrid + API Key + MCP（本次落地）
+### M1 — Hybrid + API Key + MCP（已落地）
 
 - **范围**：`POST /queries`、`POST /queries/ask` 新增 `mode: hybrid | vector | keyword`（默认 `hybrid`）；Postgres 纯 SQL 参数化关键词打分；RRF(k=60) 融合与可解释字段；`api_keys` 模块（SHA-256 摘要、`kb_` 前缀、`Bearer` / `X-API-Key` 鉴权、吊销即时生效）；`src/app/mcp_server.py` 暴露 4 个工具；前端 API Key 页面与检索弹窗模式切换 + 命中来源标记。
 - **验收**：见 M1 规范第 9 节；核心指标是"错误码/专有名词在 keyword 与 hybrid 下稳定命中"，"吊销后下一次请求立即 401"。
@@ -138,19 +143,19 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
   - 前端：`/chat-memory` 真页面（scope / layer 筛选、卡片增删改、检索弹窗展示「向量+关键词」来源标记）。
 - **验收**：见 [M3-chat-memory.md](./M3-chat-memory.md) 第 8 节（DB 测试 `src/app/tests/test_memory.py`、MCP 离线测试 `test_mcp_server.py`、ego-browser 冒烟）。
 - **风险**：记忆污染与隐私 → 仅本人可见、`source_ref` 可溯源、逐条可编辑删除；本轮不做自动抽取，避免模型幻觉写入。
-- **后续增强（本轮不做）**：L0→L1 LLM 自动蒸馏、相似度去重、访问衰减与过期清理、记忆纳入 `/queries` 统一召回与 M4 评测集。
+- **后续增强（本轮不做）**：L0→L1 LLM 自动蒸馏、相似度去重、访问衰减与过期清理、记忆纳入 `/queries` 统一召回，以及把记忆检索纳入 M4 评测集（M4 目前只评文档检索）。
 
-### M4 — 评测集 Recall@K & MRR
+### M4 — 评测基准 Recall@K & MRR（已落地）
 
-- **目标**：把"检索效果好不好"从感觉变成可回归的数字。
-- **范围**：
-  - `docs/eval/` 或 `src/app/eval/`：黄金查询集（查询、期望命中的 `document_id`/关键片段、语言、类型：精确词 / 语义改写 / 中英混合），至少覆盖错误码、专有名词、同义改写、跨语言四类；
-  - 指标：`Recall@K`（K=1/3/5/10）、`MRR`、`nDCG@K`；按 `mode ∈ {vector, keyword, hybrid}` 分别计算并输出对比表；
-  - 命令：`uv run python -m app.eval.run --dataset docs/eval/golden.jsonl --modes vector,keyword,hybrid`，输出 Markdown 报告；
-  - 回归：固定数据集上 `hybrid` 的 MRR 不低于 `vector` 与 `keyword` 的较大值，否则 CI 失败；
-  - 可复用 `hash` 演示模式跑离线基线，真实 embedding 下再跑语义子集。
-- **验收**：报告能回答"混合检索比单路提升多少"；调整 `k`、权重或候选池时指标变化可复现。
-- **风险**：数据集偏差 → 查询按类型分层统计；标注成本 → 先用 `document_id` 级弱标注。
+> 实施契约以 [M4-eval-benchmark.md](./M4-eval-benchmark.md) 为准。实测数字与读法见 [retrieval-baseline.md](../benchmarks/retrieval-baseline.md)。以下是立项时的原始范围，落地时收敛为：
+
+- **数据集**：`eval/dataset.json`（17 篇 ≤ 500 字符短文档 + 30 条查询，四类 `exact_code` / `keyword_cn` / `paraphrase` / `cross_doc` 分层标注），文档级二元相关；替代原计划的 `docs/eval/golden.jsonl` 与 `app.eval.run` 模块路径。
+- **指标**：`Recall@K`、`HitRate@K`、`MRR@K`、`NDCG@K`（二元相关性简化版），按 `mode ∈ {vector, keyword, hybrid}` 分别计算；评分前按文档去重，避免同文档多切片虚高召回。
+- **命令**：`uv run python src/app/eval_cli.py`（`--mode direct` 临时 schema 走真实服务链路，跑完即删；`--mode http` 对运行中的 API 用临时知识库复评；`--json` / `--output` / `--modes` / `--ks`）。
+- **回归**：`hybrid MRR ≥ max(vector, keyword)` 落地为报告中的**诊断结论**（PASS / FAIL + 解释），**不接 CI 硬门禁**——`hash` 演示模式下向量路是伪随机排序，该比较不具备判定意义；真实 embedding 下才作为回归信号。
+- **诚实原则**：报告在 `hash` 下强制标注"伪随机向量基线，真实语义优势需配置真实 embedding 后重跑"。
+- **测试**：`src/app/tests/test_eval_cli.py`（指标边界、数据集 schema、空结果、Markdown 渲染、CLI 退出码）。
+- **明确不做**：LLM 作答质量评测、人工分级标注、引入评测库、参数网格搜索、CI 硬门禁、改动业务代码。
 
 ## 5. 非目标（全阶段）
 

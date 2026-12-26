@@ -1,0 +1,279 @@
+{
+  "version": 1,
+  "name": "knowledge-retrieval-golden",
+  "description": "面向 knowledge 应用的小型黄金检索集：模拟一个企业/项目知识库的 API 规范、错误码、部署运维、架构决策与 FAQ，用于 vector / keyword / hybrid 三种模式的回归对比。标注粒度是文档（document-level 二元相关），不是切片。",
+  "documents": [
+    {
+      "id": "api-rate-limit",
+      "title": "API 限流与配额规范",
+      "content": "网关按 API Key 维度限流，默认配额 60 次/分钟、突发上限 10 次。超出配额返回 HTTP 429，错误码 ERR_QUOTA_EXCEEDED，响应头 Retry-After 给出建议重试秒数。配额按自然分钟重置，不支持租户间借用。升级配额需走 IT 工单，审批后次日生效。"
+    },
+    {
+      "id": "error-code-reference",
+      "title": "错误码总表",
+      "content": "ERR_QUOTA_EXCEEDED：配额用尽，HTTP 429。ERR_INVALID_TOKEN：JWT 过期或签名不符，HTTP 401。ERR_SCOPE_DENIED：API Key 缺少接口权限，HTTP 403。ERR_PAYLOAD_TOO_LARGE：请求体超过 8 MiB，HTTP 413。ERR_UPSTREAM_TIMEOUT：下游 embedding 服务超时，HTTP 502。ERR_DIM_MISMATCH：向量维度与表结构不一致，HTTP 409。"
+    },
+    {
+      "id": "retry-backoff-policy",
+      "title": "客户端重试与退避策略",
+      "content": "客户端遇到 429 或 502 时使用指数退避：首次等待 1 秒，之后每次翻倍，最多 5 次，总等待不超过 30 秒，并在抖动区间加入 0-300 毫秒随机量。优先读取响应头 Retry-After，有则该值优先于本地退避。4xx 中的 400 / 401 / 403 不重试，直接上报。幂等写接口才允许重试。"
+    },
+    {
+      "id": "embedding-config",
+      "title": "Embedding 配置说明",
+      "content": "EMBEDDING_PROVIDER 取 hash 或 openai。hash 是本地确定性伪随机向量，只适合测试和首次体验，真实语义检索必须切到 openai 兼容端点。接 Ollama 时 EMBEDDING_BASE_URL 填 http://localhost:11434/v1，EMBEDDING_MODEL 填 nomic-embed-text，EMBEDDING_DIMENSION 必须等于模型实际输出维度 768。"
+    },
+    {
+      "id": "dimension-change-runbook",
+      "title": "切换向量模型与维度变更手册",
+      "content": "维度不变时切换 provider：对每个文档调用 POST /documents/{id}/reindex 重算即可，无需清库。维度改变时（例如 1536 变 768）embedding 列宽固定在建表语句里，本项目没有 Alembic，必须删库重建 schema 再全量重新导入；在此之前 reindex、编辑正文、上传都会返回 409 ERR_DIM_MISMATCH。"
+    },
+    {
+      "id": "auth-jwt-api-key",
+      "title": "鉴权：JWT 与 API Key",
+      "content": "控制台登录使用 JWT，有效期 7 天，放在 Authorization: Bearer 头。外部工具用 API Key：以 kb_ 开头，可放在 X-API-Key 或 Authorization: Bearer 头。服务端只保存 Key 的 SHA-256 摘要与前 8 位前缀，明文只在创建时展示一次。Key 管理接口 /api-keys 只接受 JWT，泄露的 Key 无法自助签发新 Key。"
+    },
+    {
+      "id": "hybrid-rrf-design",
+      "title": "混合检索与 RRF 架构决策",
+      "content": "检索同时走 pgvector 余弦与 PostgreSQL 关键词打分，两路各取候选池后按 RRF k=60 融合：score = Σ 1/(60 + rank)。只用名次不用原始分数，因此不需要分数归一化，对两路量纲差异免疫。命中返回 matched_by、vector_rank、keyword_rank、rrf_score 便于解释来源。关键词路纯 SQL 表达式，不依赖 Elasticsearch 或 pg_trgm。"
+    },
+    {
+      "id": "why-pgvector",
+      "title": "为什么选 pgvector 而不是独立向量库",
+      "content": "当前数据量在百万 chunk 以内，PostgreSQL + pgvector 的 HNSW 索引足够，且事务、备份、权限、连接池都能复用现有运维体系，少一个组件就少一类故障。独立向量库（Milvus、Qdrant）适合十亿级向量、多路混合过滤与独立扩缩容；等到单库检索延迟成为瓶颈、或需要跨地域多副本时再迁移，届时同步链路与双写方案需要单独设计。"
+    },
+    {
+      "id": "deploy-checklist",
+      "title": "上线部署检查清单",
+      "content": "发布前确认：数据库迁移已执行且幂等；EMBEDDING_PROVIDER 与 EMBEDDING_DIMENSION 与目标环境一致；LLM_API_KEY 只放环境变量不进镜像；健康检查 /health 返回 embedding 配置；镜像 tag 使用 commit sha；灰度 10% 流量观察 30 分钟，错误率超过 1% 自动回滚。回滚步骤必须在上线前演练一次。"
+    },
+    {
+      "id": "backup-restore",
+      "title": "数据库备份与恢复",
+      "content": "每天凌晨 2:00 用 pg_dump 做逻辑备份，保留 14 天，备份文件 AES-256 加密后上传对象存储。每周日做一次恢复演练：在隔离实例还原并跑 smoke 测试。恢复流程：停写、还原到新实例、校验行数与关键索引、切换连接串、观察 15 分钟后恢复写入。pgvector 扩展需要在目标实例预先安装。"
+    },
+    {
+      "id": "gray-release",
+      "title": "灰度发布与回滚",
+      "content": "新版本先发 1 台实例，流量按 5% 灰度 15 分钟，再 25%、50%、100%。灰度期间监控 P99 延迟、5xx 比例、检索空结果率。任一指标越过阈值立刻回滚：把负载均衡权重切回旧版本，旧版本保留至少 24 小时。数据库变更必须前后兼容，灰度期间不能只改一半。"
+    },
+    {
+      "id": "feature-flag-faq",
+      "title": "功能开关 FAQ",
+      "content": "功能开关默认关闭，按租户白名单开启；开关状态存数据库而不是代码常量，改动不需要发版。每次开关上线必须写明负责人、过期时间和回滚动作。超过 90 天未清理的开关会被 CI 标记为技术债，需要确认是删除还是转正。紧急关闭开关不能依赖前端，必须在服务端生效。"
+    },
+    {
+      "id": "mcp-server-guide",
+      "title": "MCP Server 接入指南",
+      "content": "src/app/mcp_server.py 是纯标准库实现的 stdio MCP Server，通过 HTTP 代理后端接口，不直连数据库。宿主侧配置 KNOWLEDGE_API_URL 与 KNOWLEDGE_API_KEY 两个环境变量即可。可用工具包括 search_knowledge、ask_knowledge、get_document_chunks，以及记忆类的 save_memory、search_memory、list_memories。stdout 只输出 JSON-RPC，日志走 stderr。"
+    },
+    {
+      "id": "doc-sync-cli",
+      "title": "项目文档增量同步 CLI",
+      "content": "src/app/sync_cli.py 纯标准库实现，扫描目录后只上传 POSIX 相对路径。服务端按 (library_id, source_path) 与 content_hash 比对：新增和正文变化的文件才切块与 embedding，未变化零开销。--dry-run 只看计划，--prune 删除仓库里已消失的文件对应文档但不会碰手工文档。默认支持 .txt .md .markdown .json .csv。"
+    },
+    {
+      "id": "memory-layers",
+      "title": "Chat Memory 分层设计",
+      "content": "记忆按 layer 分三层：L0 raw 是会话原文片段，L1 fact 是原子事实（默认），L2 preference 与 decision 是跨会话稳定的偏好和已拍板决策。每条带 scope（项目名或 global）、tags 与可溯源的 source_ref。检索复用文档混合检索的关键词打分与 RRF 融合，按 user_id 严格隔离，跨用户一律 404。"
+    },
+    {
+      "id": "oncall-faq",
+      "title": "值班高频问题 FAQ",
+      "content": "检索结果为空：先确认文档是否已入库，再看 embedding 维度是否与当前 provider 一致。接口 502：多半是 embedding 或 LLM 上游超时，查看 ERR_UPSTREAM_TIMEOUT 日志与上游连接数。登录报 401：检查 JWT 是否过期或 JWT_SECRET 在滚动发布中被换掉。定时任务未执行：先看调度器的锁是否被上一次失败任务占用。"
+    },
+    {
+      "id": "observability-metrics",
+      "title": "可观测性与关键指标",
+      "content": "服务暴露四个黄金指标：延迟（P50/P95/P99）、流量（QPS 与错误比例）、错误（按 HTTP 状态码与错误码拆分）、饱和度（数据库连接池使用率、embedding 上游并发）。检索另外记录空结果率与平均 top1 余弦分，用来发现数据或模型漂移。日志统一 JSON 格式，必须带 request_id 与 user_id，禁止打印正文和密钥。"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q01",
+      "q": "ERR_QUOTA_EXCEEDED",
+      "category": "exact_code",
+      "relevant": ["api-rate-limit", "error-code-reference"],
+      "note": "精确错误码，限流规范与错误码表都应命中"
+    },
+    {
+      "id": "q02",
+      "q": "ERR_DIM_MISMATCH 是什么错误",
+      "category": "exact_code",
+      "relevant": ["error-code-reference", "dimension-change-runbook"]
+    },
+    {
+      "id": "q03",
+      "q": "ERR_UPSTREAM_TIMEOUT",
+      "category": "exact_code",
+      "relevant": ["error-code-reference"]
+    },
+    {
+      "id": "q04",
+      "q": "EMBEDDING_DIMENSION 应该填多少",
+      "category": "exact_code",
+      "relevant": ["embedding-config"]
+    },
+    {
+      "id": "q05",
+      "q": "nomic-embed-text 输出维度",
+      "category": "keyword_cn",
+      "relevant": ["embedding-config"],
+      "note": "模型名是典型稀疏 token，关键词路强项"
+    },
+    {
+      "id": "q06",
+      "q": "X-API-Key 请求头怎么传",
+      "category": "exact_code",
+      "relevant": ["auth-jwt-api-key"]
+    },
+    {
+      "id": "q07",
+      "q": "灰度发布",
+      "category": "keyword_cn",
+      "relevant": ["gray-release", "deploy-checklist"]
+    },
+    {
+      "id": "q08",
+      "q": "幂等补列",
+      "category": "keyword_cn",
+      "relevant": ["dimension-change-runbook", "deploy-checklist"],
+      "note": "项目内部术语：prepare_schema 里 ALTER TABLE ... IF NOT EXISTS"
+    },
+    {
+      "id": "q09",
+      "q": "功能开关技术债",
+      "category": "keyword_cn",
+      "relevant": ["feature-flag-faq"]
+    },
+    {
+      "id": "q10",
+      "q": "黄金指标 饱和度和空结果率",
+      "category": "keyword_cn",
+      "relevant": ["observability-metrics"]
+    },
+    {
+      "id": "q11",
+      "q": "Reciprocal Rank Fusion 为什么不用原始分数",
+      "category": "keyword_cn",
+      "relevant": ["hybrid-rrf-design"]
+    },
+    {
+      "id": "q12",
+      "q": "被限流返回 429 以后，客户端应该怎么退避重试？",
+      "category": "cross_doc",
+      "relevant": ["retry-backoff-policy", "api-rate-limit"],
+      "note": "问题本身不出现在文档原文里，需要跨限流与重试两篇"
+    },
+    {
+      "id": "q13",
+      "q": "数据库备份多久做一次，怎么演练恢复",
+      "category": "cross_doc",
+      "relevant": ["backup-restore", "deploy-checklist"]
+    },
+    {
+      "id": "q14",
+      "q": "外部编码助手怎么接入知识库，需要配哪些环境变量",
+      "category": "cross_doc",
+      "relevant": ["mcp-server-guide", "auth-jwt-api-key"]
+    },
+    {
+      "id": "q15",
+      "q": "把仓库里的文档同步进知识库，改了正文会不会重复调用 embedding",
+      "category": "cross_doc",
+      "relevant": ["doc-sync-cli", "embedding-config"]
+    },
+    {
+      "id": "q16",
+      "q": "记忆分成哪几层，跨用户能查到别人的吗",
+      "category": "cross_doc",
+      "relevant": ["memory-layers", "auth-jwt-api-key"]
+    },
+    {
+      "id": "q17",
+      "q": "换了新的向量模型，输出长度不一样了，老数据怎么办？",
+      "category": "paraphrase",
+      "relevant": ["dimension-change-runbook"],
+      "note": "同义改写：维度变更 + 清库重建"
+    },
+    {
+      "id": "q18",
+      "q": "请求太频繁被挡了，返回什么状态码，多久能再试",
+      "category": "paraphrase",
+      "relevant": ["api-rate-limit"]
+    },
+    {
+      "id": "q19",
+      "q": "为什么不用专门的向量数据库，用 PostgreSQL 存向量有什么好处",
+      "category": "paraphrase",
+      "relevant": ["why-pgvector"]
+    },
+    {
+      "id": "q20",
+      "q": "新版本怎么先放一点点流量观察，出问题怎么退回去",
+      "category": "paraphrase",
+      "relevant": ["gray-release"]
+    },
+    {
+      "id": "q21",
+      "q": "线上报错不知道怎么查，有没有常见故障的排查顺序",
+      "category": "paraphrase",
+      "relevant": ["oncall-faq"]
+    },
+    {
+      "id": "q22",
+      "q": "怎么在不发版的情况下给某个客户单独打开一个还没上线的新功能",
+      "category": "paraphrase",
+      "relevant": ["feature-flag-faq"]
+    },
+    {
+      "id": "q23",
+      "q": "检索不到东西，可能是什么原因",
+      "category": "paraphrase",
+      "relevant": ["oncall-faq", "embedding-config"]
+    },
+    {
+      "id": "q24",
+      "q": "密钥泄露了怎么办，别人能拿我的 Key 再生成新的吗",
+      "category": "paraphrase",
+      "relevant": ["auth-jwt-api-key"]
+    },
+    {
+      "id": "q25",
+      "q": "搜索时同时用关键词和向量两路，结果怎么合并排序",
+      "category": "paraphrase",
+      "relevant": ["hybrid-rrf-design"]
+    },
+    {
+      "id": "q26",
+      "q": "知识库里的记忆会不会把会话原文和长期结论混在一起",
+      "category": "paraphrase",
+      "relevant": ["memory-layers"]
+    },
+    {
+      "id": "q27",
+      "q": "上线之前需要检查哪些东西才不会出事故",
+      "category": "paraphrase",
+      "relevant": ["deploy-checklist", "gray-release"]
+    },
+    {
+      "id": "q28",
+      "q": "embedding 服务挂了接口报什么错",
+      "category": "cross_doc",
+      "relevant": ["error-code-reference", "oncall-faq"]
+    },
+    {
+      "id": "q29",
+      "q": "怎么监控检索质量有没有变差",
+      "category": "paraphrase",
+      "relevant": ["observability-metrics"]
+    },
+    {
+      "id": "q30",
+      "q": "日志里能不能打请求正文和密钥",
+      "category": "paraphrase",
+      "relevant": ["observability-metrics"]
+    }
+  ]
+}
