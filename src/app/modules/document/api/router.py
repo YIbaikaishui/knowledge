@@ -11,9 +11,11 @@ from app.modules.document.application.document_service import (
     DocumentDimensionMismatch,
     DocumentEmbedFailed,
     DocumentEmpty,
+    DocumentInvalidSourcePath,
     DocumentInvalidText,
     DocumentNotFound,
     DocumentService,
+    DocumentSyncTooLarge,
     DocumentTitleTooLong,
     DocumentTooLarge,
     DocumentUnsupportedFile,
@@ -22,6 +24,8 @@ from app.modules.document.application.schemas import (
     ChunkPreview,
     DocumentCreate,
     DocumentRead,
+    DocumentSyncRequest,
+    DocumentSyncResult,
     DocumentUpdate,
     ReindexResult,
 )
@@ -96,6 +100,32 @@ async def upload_document(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="File has no text content"
         )
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DocumentEmbedFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.post("/sync", response_model=DocumentSyncResult)
+async def sync_documents(
+    data: DocumentSyncRequest, session: SessionDep, current_user: CurrentUser
+) -> DocumentSyncResult:
+    try:
+        return await _service(session).sync(current_user.id, data)
+    except DocumentInvalidSourcePath as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except DocumentEmpty:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="File has no text content"
+        )
+    except DocumentInvalidText as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except DocumentSyncTooLarge as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
     except DocumentDimensionMismatch as exc:

@@ -1,6 +1,6 @@
 # 知识库架构路线图（对标 WeKnora / TencentDB-Agent-Memory）
 
-> 状态：M1 已在本次迭代落地（见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)），M2–M4 为规划。
+> 状态：M1、M2 已在本次迭代落地（分别见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)、[M2-doc-sync-cli.md](./M2-doc-sync-cli.md)），M3–M4 为规划。
 > 适用范围：`knowledge` 应用（FastAPI + PostgreSQL/pgvector + Vue 3）。
 
 ## 1. 背景与对标
@@ -101,7 +101,7 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
 | 阶段 | 主题 | 状态 | 一句话目标 |
 | --- | --- | --- | --- |
 | **M1** | Hybrid Search + API Key + MCP Server | **本次落地** | 检索从"只有向量"升级为可解释的混合检索；外部 Agent 可以凭 API Key 通过 MCP 直接查知识库 |
-| M2 | 项目文档增量同步 CLI | 规划 | 一条命令把仓库里的文档/代码说明按内容哈希增量同步进知识库 |
+| M2 | 项目文档增量同步 CLI | **已落地**（见 [M2-doc-sync-cli.md](./M2-doc-sync-cli.md)） | 一条命令把仓库里的文档/代码说明按内容哈希增量同步进知识库 |
 | M3 | Chat Memory | 规划 | 把对话沉淀为可分层的记忆，与项目文档统一检索 |
 | M4 | 评测集 Recall@K & MRR | 规划 | 用黄金查询集量化向量/关键词/混合三种模式，回归可度量 |
 
@@ -111,7 +111,9 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
 - **验收**：见 M1 规范第 9 节；核心指标是"错误码/专有名词在 keyword 与 hybrid 下稳定命中"，"吊销后下一次请求立即 401"。
 - **明确不做**：Alembic、Chat Memory、Skill、CodeGraph、QLoR 训练、外部搜索引擎（Elasticsearch 等）。
 
-### M2 — 项目文档增量同步 CLI
+### M2 — 项目文档增量同步 CLI（已落地）
+
+> 实施契约以 [M2-doc-sync-cli.md](./M2-doc-sync-cli.md) 为准。以下是立项时的原始范围，落地时收敛为：服务端 `POST /documents/sync` 统一比对 `content_hash`（替代逐文件 POST/PATCH/DELETE 编排与客户端 manifest 文件）；CLI 落在 `src/app/sync_cli.py`；默认扩展名为 `.txt/.md/.markdown/.json/.csv`（不含 `.rst` 与代码文件）；删除开关命名为 `--prune`（默认关闭）。
 
 - **目标**：让"代码仓库 → 知识库"变成一条可重复执行的命令，而不是手工粘贴。
 - **范围**：

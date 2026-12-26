@@ -24,6 +24,10 @@ class Document(Base):
     content: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(32), default="ready")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Incremental sync identity: POSIX path relative to the synced root, and the
+    # SHA-256 hex digest of the stripped content. Both are null for manual documents.
+    source_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     library: Mapped[Library] = relationship(back_populates="documents")
     chunks: Mapped[list["Chunk"]] = relationship(

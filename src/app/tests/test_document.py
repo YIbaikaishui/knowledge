@@ -759,8 +759,13 @@ async def test_list_documents_supports_limit_and_offset(client: AsyncClient) -> 
         "content",
         "status",
         "error",
+        "source_path",
+        "content_hash",
         "created_at",
     }
+    # Manual documents never carry sync metadata.
+    assert first_items[0]["source_path"] is None
+    assert first_items[0]["content_hash"] is not None
 
     window = await client.get("/documents", params={"limit": 2, "offset": 2}, headers=headers)
     assert [item["title"] for item in window.json()] == ["Doc 2", "Doc 3"]

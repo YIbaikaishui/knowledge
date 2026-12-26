@@ -16,6 +16,10 @@ export type DocumentRead = {
   content: string
   status: string
   error: string | null
+  /** POSIX relative path for documents synced by the CLI; null for manual ones. */
+  source_path: string | null
+  /** SHA-256 hex digest of the stripped content; null for legacy manual documents. */
+  content_hash: string | null
   created_at: string
 }
 

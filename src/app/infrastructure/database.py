@@ -44,9 +44,26 @@ async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit
 
 
 async def prepare_schema(conn: Any) -> None:
-    """Enable pgvector, create tables, and ensure the ANN index exists."""
+    """Enable pgvector, create tables, and ensure the ANN index exists.
+
+    There is no Alembic in this app, so columns added to existing tables after the
+    first deploy are back-filled here with idempotent DDL. Fresh databases get the
+    full column set from ``create_all``; older ones are altered in place.
+    """
     await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     await conn.run_sync(Base.metadata.create_all)
+    await conn.execute(
+        text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_path VARCHAR(500)")
+    )
+    await conn.execute(
+        text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)")
+    )
+    await conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_documents_library_source_path "
+            "ON documents (library_id, source_path)"
+        )
+    )
     await conn.execute(
         text(
             "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw "

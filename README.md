@@ -1,13 +1,14 @@
 # Knowledge
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 规范见 `docs/specs/`。
+个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 / M2 规范见 `docs/specs/`。
 
 ## 功能概览
 
 - **混合检索（Hybrid Search + RRF）**：`hybrid`（默认）、`vector`、`keyword` 三种检索模式。`hybrid` 同时走 pgvector 余弦语义召回与 PostgreSQL 关键词召回，按 RRF（k=60）融合名次；每条命中带 `matched_by`（`vector` / `keyword` / 两者）、`vector_rank`、`keyword_rank`、`rrf_score` 等可解释字段，前端展示「向量+关键词」来源标记。
 - **API Key**（`/api-keys`）：创建时展示一次完整 `kb_...` Key，服务端只保存 SHA-256 摘要与 8 位前缀；支持 `X-API-Key` 或 `Authorization: Bearer kb_...` 访问知识库、文档、检索接口，吊销后立即 401；页面展示前缀、创建时间、最后使用时间并可确认吊销。
 - **MCP Server**：`src/app/mcp_server.py` 用纯标准库 JSON-RPC 2.0 over stdio 实现 MCP 协议，通过 HTTP 代理后端 API，暴露 `list_libraries`、`search_knowledge`、`ask_knowledge`、`get_document_chunks` 四个工具，Claude Code / Codex 可直接挂载。
-- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)。
+- **项目文档增量同步（M2）**：`POST /documents/sync` 按 `(library_id, source_path)` 与 `content_hash`（SHA-256）对比仓库文件清单，新增 / 变更才切块与 embedding，未变化零开销；`src/app/sync_cli.py` 纯标准库扫描目录、只上传 POSIX 相对路径，支持 `--dry-run`、`--prune`、`--json`、`--library`、`--ignore`、`--include-ext`。
+- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)，M2 增量同步规范见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)。
 - **Wiki 知识库工作台**（`/wiki`）
   - 导入文档：粘贴文本，或拖拽/选择 `.txt` / `.md` / `.markdown` / `.json` / `.csv` 文件直传（UTF-8，≤ 2 MB，默认标题取文件名去扩展名）。
   - 知识库管理：新建、重命名、删除非默认知识库（删除带二次确认，会级联删除其中的文档与切片）；默认知识库受保护，不可重命名或删除。
@@ -57,6 +58,7 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 | POST | `/documents/upload` | 以 `multipart/form-data` 上传 UTF-8 文本文件（见下文） |
 | GET | `/documents` | 列出文档，可带 `library_id`、`limit`（默认 100，最大 500）、`offset`（默认 0），见「文档列表分页」 |
 | POST | `/documents/reindex` | 批量重建向量，可选 `library_id` 限定知识库；返回 `{ reindexed_documents, reindexed_chunks }` |
+| POST | `/documents/sync` | 增量同步仓库文件 `{ library_id?, files: [{ source_path, title?, content }], prune?, dry_run? }`，按 `source_path` + `content_hash` 判定 added / updated / skipped / pruned，见「项目文档增量同步」 |
 | GET | `/documents/{id}` | 文档详情（含完整正文），仅限自己的文档，否则 404 |
 | GET | `/documents/{id}/chunks` | 分块预览：按序号升序返回 `[{ chunk_index, char_count, content }]`，不含 embedding 向量 |
 | PATCH | `/documents/{id}` | 编辑 `title` 和/或 `content`（见下文） |
@@ -140,6 +142,62 @@ curl -X POST http://localhost:8000/documents/upload \
 - 成功返回 `{ "reindexed_documents": 3, "reindexed_chunks": 14 }`（无文档时为 `0 / 0`，无分块的文档会被跳过）。
 - 先完成全部向量计算再一次性落库：embedding 维度与存储列不一致返回 409，上游 embedding 调用失败返回 502，两种情况都不会改动任何旧向量。
 - 需要登录，且作用范围始终限定在当前用户自己的文档内。
+
+### 项目文档增量同步（M2）
+
+`POST /documents/sync` 把一组仓库文件同步进一个知识库（JWT 或 API Key 均可）。文档按 `(library_id, source_path)` 识别，服务端计算 `content_hash = sha256(content.strip())` 并与已存值比对：
+
+| 情况 | 动作 | 是否调 embedding |
+| --- | --- | --- |
+| 该库内没有同 `source_path` 的文档 | `added`：新增文档并切块向量化 | 是 |
+| 已存在且 `content_hash` 变化 | `updated`：原子替换正文、标题、哈希与全部切片 | 是 |
+| 已存在、哈希相同但标题不同 | `updated`：仅更新标题 | 否 |
+| 已存在且哈希与标题都相同 | `skipped`：零写入 | 否 |
+| `prune=true` 且库内已同步文档的 `source_path` 不在本次清单中 | `pruned`：删除该文档及切片 | 否 |
+
+- 请求体：`{ "library_id"?: int, "files": [{ "source_path": "docs/guide.md", "title"?: "...", "content": "..." }], "prune"?: false, "dry_run"?: false, "manifest"?: ["docs/guide.md", ...] }`；`title` 省略时取 `source_path`。`manifest` 是可选的本次全量路径清单（≤ 10000 条），只影响 `prune` 的保留集合（保留 = `files` 路径 ∪ `manifest`），供分批上传的客户端使用。
+- 返回：`{ library_id, dry_run, added, updated, skipped, pruned, results: [{ source_path, action, document_id, title, content_hash }] }`，四个计数为整数，`results` 先按请求顺序列出文件结果、再按路径列出被 prune 的文档。
+- `dry_run=true` 只返回同样的计划（`added` 的 `document_id` 为 `null`），不写库、不调用 embedding。
+- `prune` 只作用于目标库内带 `source_path` 的同步文档，**手工粘贴 / 上传的文档永不被删除**；其他知识库不受影响。
+- `source_path` 必须是 POSIX 相对路径：服务端拒绝绝对路径、盘符、`..`，并把 `\` 规范为 `/`；批内重复（规范化后）返回 422。
+- 校验：单文件 UTF-8 正文 ≤ 2 MiB、批次 ≤ 200 个文件且总量 ≤ 8 MiB（超限 413）；空正文 / 含 NUL 返回 400；库不存在或非本人 404；embedding 维度不符 409、上游失败 502 —— 整批先校验并算完全部向量再单事务写入，失败时不改动任何旧数据。
+- 文档列表 / 详情（`DocumentRead`）新增可选字段 `source_path`、`content_hash`（手工文档的 `source_path` 为 `null`）；Wiki 文档列表会在标题下方显示同步来源路径。
+
+**增量同步 CLI**（`src/app/sync_cli.py`，纯标准库，无新增依赖）：
+
+```bash
+# 先看计划（不写库、不调 embedding）
+KNOWLEDGE_API_KEY=kb_your_api_key_here \
+  uv run python src/app/sync_cli.py ./docs --library "My Project" --dry-run
+
+# 首次同步 / 之后重复执行：未变化的文件自动 skipped
+KNOWLEDGE_API_URL=http://localhost:8000 KNOWLEDGE_API_KEY=kb_your_api_key_here \
+  uv run python src/app/sync_cli.py ./docs --library "My Project"
+
+# 删除仓库里已删掉的文件对应的知识库文档；JSON 输出便于脚本消费
+uv run python src/app/sync_cli.py ./docs --library "My Project" --prune --json
+
+# 指定扩展名与忽略规则
+uv run python src/app/sync_cli.py ./repo --include-ext md,txt --ignore drafts --ignore "*.log"
+```
+
+| 参数 / 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DIR`（位置参数） | 必填 | 要同步的目录 |
+| `--url` / `KNOWLEDGE_API_URL` | `http://localhost:8000` | 后端根地址 |
+| `--api-key` / `KNOWLEDGE_API_KEY` | 空 | `kb_...` 以 `X-API-Key` 发送，其他值以 `Authorization: Bearer` 发送 |
+| `--library <id\|name>` | 默认库 | 纯数字按 id；否则按知识库名称精确匹配 |
+| `--dry-run` / `--prune` | 关 | 透传给服务端；`--prune` 在所有文件批次之后以最后一个 `files: []` + 全量 `manifest` 请求计算，不会误删其他批次的文件 |
+| `--json` | 关 | stdout 只输出一份 JSON 汇总（含 `warnings`），警告与日志走 stderr |
+| `--ignore PATTERN` | 空 | 可重复的 glob 规则；不含 `/` 匹配任意层级的名称，含 `/` 匹配相对路径 |
+| `--include-ext EXT` | `.txt,.md,.markdown,.json,.csv` | 可重复 / 逗号分隔，大小写不敏感 |
+| `KNOWLEDGE_TIMEOUT_SECONDS` | `120` | HTTP 超时（秒） |
+
+- 自动跳过目录：`.git`、`node_modules`、`.venv`、`dist`、`build`、`__pycache__` 以及任意隐藏目录；同时跳过隐藏文件、指向根目录之外的符号链接和超过 2 MB 的文件；非 UTF-8 / 二进制 / 空文件会给出警告并跳过。
+- **只上传相对 POSIX 路径**（`docs/guide.md`），绝不包含本机绝对路径、盘符或用户名；`title` 默认用该相对路径。
+- 自动分批（每批 ≤ 200 文件、正文总量 ≤ 8 MiB），汇总各批计数与 `results`。
+- 退出码：`0` 成功；`1` API 错误 / 网络不可达 / 非 JSON 响应；`2` 用法或配置错误（缺 Key、目录不存在、库名找不到、非法扩展名）。
+- 完整契约与验收标准见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)。
 
 ### AI 问答（RAG）
 

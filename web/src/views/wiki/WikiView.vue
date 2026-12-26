@@ -549,6 +549,19 @@ function preview(content: string) {
         </Button>
       </template>
 
+      <template #cell-title="{ row }">
+        <div class="min-w-0">
+          <div class="truncate">{{ row.title }}</div>
+          <div
+            v-if="row.source_path"
+            class="mt-0.5 truncate font-mono text-xs font-normal text-muted-foreground"
+            :title="row.source_path"
+          >
+            {{ row.source_path }}
+          </div>
+        </div>
+      </template>
+
       <template #cell-chars="{ row }">
         {{ formatNumber(row.chars) }}
       </template>
