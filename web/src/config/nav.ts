@@ -69,7 +69,6 @@ export const navEntries: NavEntry[] = [
         path: '/chat-memory',
         title: 'Chat_Memory',
         icon: 'chat-memory',
-        placeholder: true,
       },
     ],
   },

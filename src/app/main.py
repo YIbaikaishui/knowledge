@@ -9,6 +9,7 @@ from app.modules.api_key.api.router import router as api_key_router
 from app.modules.auth.api.router import router as auth_router
 from app.modules.document.api.router import router as document_router
 from app.modules.library.api.router import router as library_router
+from app.modules.memory.api.router import router as memory_router
 from app.modules.query.api.router import router as query_router
 from app.modules.user.api.router import router as user_router
 
@@ -29,6 +30,7 @@ app.include_router(library_router)
 app.include_router(document_router)
 app.include_router(query_router)
 app.include_router(api_key_router)
+app.include_router(memory_router)
 
 
 @app.get("/health")

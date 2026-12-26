@@ -63,7 +63,7 @@ const router = createRouter({
         {
           path: 'chat-memory',
           name: 'chat-memory',
-          component: () => import('@/views/placeholders/PlaceholderView.vue'),
+          component: () => import('@/views/chat-memory/MemoryView.vue'),
           meta: { title: 'Chat_Memory' },
         },
       ],

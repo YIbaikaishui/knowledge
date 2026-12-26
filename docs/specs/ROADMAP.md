@@ -1,6 +1,6 @@
 # 知识库架构路线图（对标 WeKnora / TencentDB-Agent-Memory）
 
-> 状态：M1、M2 已在本次迭代落地（分别见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)、[M2-doc-sync-cli.md](./M2-doc-sync-cli.md)），M3–M4 为规划。
+> 状态：M1、M2、M3 已落地（分别见 [M1-hybrid-apikey-mcp.md](./M1-hybrid-apikey-mcp.md)、[M2-doc-sync-cli.md](./M2-doc-sync-cli.md)、[M3-chat-memory.md](./M3-chat-memory.md)），M4 为规划。
 > 适用范围：`knowledge` 应用（FastAPI + PostgreSQL/pgvector + Vue 3）。
 
 ## 1. 背景与对标
@@ -78,21 +78,22 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
 
 ```
 ┌──────────────────┐   stdio JSON-RPC 2.0   ┌────────────────────┐
-│ Claude Code /    │ ◀────────────────────▶ │ src/app/mcp_server │  (M1，纯 stdlib + httpx)
-│ Codex / 其他宿主  │   initialize/tools/*   │ 4 个工具，纯 HTTP 代理│
+│ Claude Code /    │ ◀────────────────────▶ │ src/app/mcp_server │  (M1/M3，纯 stdlib + httpx)
+│ Codex / 其他宿主  │   initialize/tools/*   │ 7 个工具，纯 HTTP 代理│
 └──────────────────┘                        └─────────┬──────────┘
                                                       │ HTTP + API Key
 ┌──────────────────┐    /api (Vite 代理)    ┌─────────▼──────────┐
 │ Vue 3 控制台      │ ◀────────────────────▶ │ FastAPI (src/app)  │
 │ Wiki / API Key   │   JWT Bearer           │ auth · library ·   │
-└──────────────────┘                        │ document · query   │
-                                            │ api_key (M1)       │
+│ Chat_Memory      │                        │ document · query   │
+└──────────────────┘                        │ api_key · memory   │
                                             └─────────┬──────────┘
                                                       │ SQLAlchemy async
                                             ┌─────────▼──────────┐
                                             │ PostgreSQL 17      │
                                             │ pgvector (HNSW)    │
                                             │ chunks / api_keys  │
+                                            │ memories (M3)      │
                                             └────────────────────┘
 ```
 
@@ -102,7 +103,7 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
 | --- | --- | --- | --- |
 | **M1** | Hybrid Search + API Key + MCP Server | **本次落地** | 检索从"只有向量"升级为可解释的混合检索；外部 Agent 可以凭 API Key 通过 MCP 直接查知识库 |
 | M2 | 项目文档增量同步 CLI | **已落地**（见 [M2-doc-sync-cli.md](./M2-doc-sync-cli.md)） | 一条命令把仓库里的文档/代码说明按内容哈希增量同步进知识库 |
-| M3 | Chat Memory | 规划 | 把对话沉淀为可分层的记忆，与项目文档统一检索 |
+| M3 | Chat Memory | **已落地**（见 [M3-chat-memory.md](./M3-chat-memory.md)） | 把项目偏好、决策与原子事实沉淀为可分层的记忆，复用混合检索，并通过 MCP 供编码 Agent 读写 |
 | M4 | 评测集 Recall@K & MRR | 规划 | 用黄金查询集量化向量/关键词/混合三种模式，回归可度量 |
 
 ### M1 — Hybrid + API Key + MCP（本次落地）
@@ -124,16 +125,20 @@ RRF(d) = Σ_{r ∈ {vector, keyword}} 1 / (k + rank_r(d))        k = 60
 - **验收**：同一目录连续同步两次，第二次 `created=0, updated=0, deleted=0`；修改一个文件只触发该文档重建向量；删除文件后知识库不再能检索到它；支持 `KNOWLEDGE_API_URL` + `KNOWLEDGE_API_KEY` 环境变量（复用 M1 的 API Key）。
 - **风险**：大仓库首次全量入库耗时 → 分批 + 并发上限；误删 → 默认不删除，需显式开关。
 
-### M3 — Chat Memory
+### M3 — Chat Memory（已落地）
 
-- **目标**：把与 AI 的对话（问题、答案、引用、用户反馈）沉淀为可检索的记忆，与项目文档统一召回。
-- **范围**：
-  - 新垂直切片 `modules/memory/`：`memories` 表（`user_id`、`library_id?`、`kind: fact | preference | summary`、`content`、`embedding`、`source_query_id`、`importance`、`created_at`、`last_accessed_at`、`expires_at?`）；
-  - 分层：会话内工作记忆（最近 N 轮原文）→ 会话摘要（LLM 压缩）→ 长期记忆（抽取出的稳定事实/偏好），对应前端 `Chat_Memory` 占位页；
-  - 检索：与 `chunks` 共用混合检索思路（向量 + 关键词 + RRF），可按 `library_id` 过滤；
-  - 生命周期：写入去重（相似度阈值）、访问衰减、过期清理、用户可手动删除。
-- **验收**：同一会话追问能引用上文；跨会话能召回已沉淀的偏好；删除记忆后不可再检索；评测集（M4）纳入记忆类查询。
-- **风险**：记忆污染与隐私 → 仅本人可见、可一键清空、抽取结果标注来源。
+> 实施契约以 [M3-chat-memory.md](./M3-chat-memory.md) 为准。以下是立项时的原始范围，落地时收敛为：独立 `memories` 表（不复用 `library_id` / `source_query_id`，也不做 `importance` / `last_accessed_at` / `expires_at`）；`kind: fact | preference | summary` 改为显式分层 `layer: raw | fact | preference | decision`（对应 L0 / L1 / L2）；本轮只提供手工 / HTTP / MCP 的分层写入与检索，不做 LLM 自动抽取、去重合并、访问衰减与过期清理；记忆不混入 `/queries`，而是通过 `/memories/search` 复用 M1 的关键词打分与 RRF 融合；MCP Server 新增 `save_memory` / `search_memory` / `list_memories`（共 7 个工具），前端 `Chat_Memory` 占位页替换为真页面。
+
+- **目标**：把与 AI 的协作沉淀为可检索的分层记忆（项目偏好、决策、原子事实），让 Claude Code / Codex 能通过 MCP 读写，并与项目文档使用同一套混合检索思路。
+- **落地范围**：
+  - 新垂直切片 `modules/memory/`：`memories` 表（`user_id`、`scope`、`layer`、`title`、`content`、`tags`、`embedding`、`source_ref`、`created_at`、`updated_at`）+ HNSW 索引；`/memories` CRUD 与 `POST /memories/search`（`hybrid` / `vector` / `keyword`）；按 `user_id` 严格隔离，跨用户 404；
+  - 分层：L0 `raw`（会话原文片段、引用）→ L1 `fact`（原子事实，默认）→ L2 `preference` / `decision`（跨会话稳定的偏好与决策）；
+  - 检索：复用 `query` 模块的关键词 SQL 打分（haystack 为 `title + content + tags`）与 RRF（k=60）`fuse_rankings`，返回 `matched_by` / 名次 / `rrf_score`；`scope` / `layer` 过滤在两路召回前生效；
+  - MCP：`save_memory`、`search_memory`、`list_memories` 三个工具；
+  - 前端：`/chat-memory` 真页面（scope / layer 筛选、卡片增删改、检索弹窗展示「向量+关键词」来源标记）。
+- **验收**：见 [M3-chat-memory.md](./M3-chat-memory.md) 第 8 节（DB 测试 `src/app/tests/test_memory.py`、MCP 离线测试 `test_mcp_server.py`、ego-browser 冒烟）。
+- **风险**：记忆污染与隐私 → 仅本人可见、`source_ref` 可溯源、逐条可编辑删除；本轮不做自动抽取，避免模型幻觉写入。
+- **后续增强（本轮不做）**：L0→L1 LLM 自动蒸馏、相似度去重、访问衰减与过期清理、记忆纳入 `/queries` 统一召回与 M4 评测集。
 
 ### M4 — 评测集 Recall@K & MRR
 

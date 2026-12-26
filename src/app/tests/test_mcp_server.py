@@ -92,6 +92,33 @@ ASK_RESULT = {
     "notice": "未配置 LLM（LLM_API_KEY），当前为纯检索模式，仅返回检索片段。",
 }
 CHUNKS = [{"chunk_index": 0, "char_count": 12, "content": "网关返回 ERR_QUOTA_EXCEEDED。"}]
+MEMORY = {
+    "id": 12,
+    "scope": "knowledge",
+    "layer": "decision",
+    "title": "向量库选型",
+    "content": "向量库用 pgvector，不引入独立向量库。",
+    "tags": ["architecture", "pgvector"],
+    "source_ref": "codex/session-42",
+    "created_at": "2026-12-26T10:00:00",
+    "updated_at": "2026-12-26T10:00:00",
+}
+MEMORIES = [MEMORY]
+MEMORY_SEARCH_RESULT = {
+    "mode": "hybrid",
+    "items": [
+        {
+            **MEMORY,
+            "score": 0.03278688524590164,
+            "rrf_score": 0.03278688524590164,
+            "vector_rank": 1,
+            "keyword_rank": 1,
+            "vector_score": 0.71,
+            "keyword_score": 0.9,
+            "matched_by": ["vector", "keyword"],
+        }
+    ],
+}
 
 
 # --------------------------------------------------------------------------- protocol
@@ -144,7 +171,7 @@ def test_ping_returns_empty_result() -> None:
     assert rpc(server, "ping")["result"] == {}
 
 
-def test_tools_list_exposes_four_tools_with_schemas() -> None:
+def test_tools_list_exposes_seven_tools_with_schemas() -> None:
     server, _ = make_server(lambda request: httpx.Response(200, json=[]))
     tools = rpc(server, "tools/list")["result"]["tools"]
     assert [tool["name"] for tool in tools] == [
@@ -152,6 +179,9 @@ def test_tools_list_exposes_four_tools_with_schemas() -> None:
         "search_knowledge",
         "ask_knowledge",
         "get_document_chunks",
+        "save_memory",
+        "search_memory",
+        "list_memories",
     ]
     for tool in tools:
         assert tool["description"]
@@ -165,6 +195,30 @@ def test_tools_list_exposes_four_tools_with_schemas() -> None:
     assert search["properties"]["top_k"]["maximum"] == 50
     chunks = tools[3]["inputSchema"]
     assert chunks["required"] == ["document_id"]
+
+    save = tools[4]["inputSchema"]
+    assert save["required"] == ["content"]
+    assert set(save["properties"]) == {"content", "scope", "layer", "title", "tags"}
+    assert save["properties"]["layer"]["enum"] == ["raw", "fact", "preference", "decision"]
+    assert save["properties"]["layer"]["default"] == "fact"
+    assert save["properties"]["tags"]["type"] == "array"
+    assert save["properties"]["tags"]["maxItems"] == 20
+    memory_search = tools[5]["inputSchema"]
+    assert memory_search["required"] == ["query"]
+    assert set(memory_search["properties"]) == {"query", "scope", "layer", "mode", "top_k"}
+    assert memory_search["properties"]["mode"]["enum"] == ["hybrid", "vector", "keyword"]
+    assert memory_search["properties"]["mode"]["default"] == "hybrid"
+    assert memory_search["properties"]["layer"]["enum"] == [
+        "raw",
+        "fact",
+        "preference",
+        "decision",
+    ]
+    memory_list = tools[6]["inputSchema"]
+    assert "required" not in memory_list
+    assert set(memory_list["properties"]) == {"scope", "layer", "limit"}
+    assert memory_list["properties"]["limit"]["minimum"] == 1
+    assert memory_list["properties"]["limit"]["maximum"] == 500
 
 
 def test_unknown_method_returns_method_not_found() -> None:
@@ -286,6 +340,91 @@ def test_get_document_chunks_gets_document_chunks() -> None:
     assert str(seen[0].url) == "https://knowledge.test/documents/7/chunks"
 
 
+def test_save_memory_posts_full_payload() -> None:
+    server, seen = make_server(lambda request: httpx.Response(201, json=MEMORY))
+    result = call_tool(
+        server,
+        "save_memory",
+        {
+            "content": "  向量库用 pgvector，不引入独立向量库。  ",
+            "scope": " knowledge ",
+            "layer": "decision",
+            "title": " 向量库选型 ",
+            "tags": ["architecture", " pgvector "],
+        },
+    )
+    assert tool_payload(result) == MEMORY
+    request = seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == "https://knowledge.test/memories"
+    assert request.headers["x-api-key"] == API_KEY
+    assert json.loads(request.content) == {
+        "content": "向量库用 pgvector，不引入独立向量库。",
+        "scope": "knowledge",
+        "layer": "decision",
+        "title": "向量库选型",
+        "tags": ["architecture", "pgvector"],
+    }
+
+
+def test_save_memory_omits_unset_optional_fields() -> None:
+    server, seen = make_server(lambda request: httpx.Response(201, json=MEMORY))
+    call_tool(server, "save_memory", {"content": "  一条原子事实  "})
+    assert json.loads(seen[0].content) == {"content": "一条原子事实"}
+
+
+def test_search_memory_posts_to_memories_search() -> None:
+    server, seen = make_server(lambda request: httpx.Response(200, json=MEMORY_SEARCH_RESULT))
+    result = call_tool(
+        server,
+        "search_memory",
+        {
+            "query": "  向量库选型  ",
+            "scope": "knowledge",
+            "layer": "decision",
+            "mode": "keyword",
+            "top_k": 3,
+        },
+    )
+    payload = tool_payload(result)
+    assert payload == MEMORY_SEARCH_RESULT
+    assert payload["items"][0]["matched_by"] == ["vector", "keyword"]
+    request = seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == "https://knowledge.test/memories/search"
+    assert request.headers["x-api-key"] == API_KEY
+    assert json.loads(request.content) == {
+        "q": "向量库选型",
+        "scope": "knowledge",
+        "layer": "decision",
+        "mode": "keyword",
+        "top_k": 3,
+    }
+
+
+def test_search_memory_omits_unset_optional_fields() -> None:
+    server, seen = make_server(lambda request: httpx.Response(200, json=MEMORY_SEARCH_RESULT))
+    call_tool(server, "search_memory", {"query": "发布窗口"})
+    assert json.loads(seen[0].content) == {"q": "发布窗口"}
+
+
+def test_list_memories_sends_only_provided_query_params() -> None:
+    server, seen = make_server(lambda request: httpx.Response(200, json=MEMORIES))
+    result = call_tool(
+        server, "list_memories", {"scope": " knowledge ", "layer": "preference", "limit": 20}
+    )
+    assert tool_payload(result) == MEMORIES
+    request = seen[0]
+    assert request.method == "GET"
+    assert request.url.path == "/memories"
+    assert dict(request.url.params) == {"scope": "knowledge", "layer": "preference", "limit": "20"}
+    assert request.headers["x-api-key"] == API_KEY
+
+    call_tool(server, "list_memories", {})
+    assert seen[1].url.path == "/memories"
+    assert dict(seen[1].url.params) == {}
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
@@ -308,6 +447,41 @@ def test_get_document_chunks_gets_document_chunks() -> None:
         ("get_document_chunks", {"document_id": True}),
         ("get_document_chunks", {"document_id": 7, "extra": "x"}),
         ("list_libraries", {"unexpected": 1}),
+        ("save_memory", {}),
+        ("save_memory", {"content": "   "}),
+        ("save_memory", {"content": 123}),
+        ("save_memory", {"content": "x" * 8001}),
+        ("save_memory", {"content": "ok", "scope": "   "}),
+        ("save_memory", {"content": "ok", "scope": 3}),
+        ("save_memory", {"content": "ok", "scope": "s" * 101}),
+        ("save_memory", {"content": "ok", "layer": "summary"}),
+        ("save_memory", {"content": "ok", "layer": ""}),
+        ("save_memory", {"content": "ok", "title": "   "}),
+        ("save_memory", {"content": "ok", "title": 5}),
+        ("save_memory", {"content": "ok", "title": "t" * 201}),
+        ("save_memory", {"content": "ok", "tags": "a,b"}),
+        ("save_memory", {"content": "ok", "tags": [1]}),
+        ("save_memory", {"content": "ok", "tags": ["  "]}),
+        ("save_memory", {"content": "ok", "tags": ["a" * 51]}),
+        ("save_memory", {"content": "ok", "tags": [f"t{i}" for i in range(21)]}),
+        ("save_memory", {"content": "ok", "extra": 1}),
+        ("search_memory", {}),
+        ("search_memory", {"query": "   "}),
+        ("search_memory", {"query": 5}),
+        ("search_memory", {"query": "ok", "mode": "bm25"}),
+        ("search_memory", {"query": "ok", "layer": "summary"}),
+        ("search_memory", {"query": "ok", "scope": "  "}),
+        ("search_memory", {"query": "ok", "top_k": 0}),
+        ("search_memory", {"query": "ok", "top_k": 51}),
+        ("search_memory", {"query": "ok", "top_k": True}),
+        ("search_memory", {"query": "ok", "extra": 1}),
+        ("list_memories", {"layer": "summary"}),
+        ("list_memories", {"scope": "  "}),
+        ("list_memories", {"limit": 0}),
+        ("list_memories", {"limit": 501}),
+        ("list_memories", {"limit": True}),
+        ("list_memories", {"limit": "10"}),
+        ("list_memories", {"extra": 1}),
     ],
 )
 def test_invalid_arguments_return_is_error_without_calling_api(
@@ -326,6 +500,8 @@ def test_http_error_is_returned_as_is_error_result() -> None:
             return httpx.Response(401, json={"detail": "Invalid or revoked API key"})
         if request.url.path == "/documents/99/chunks":
             return httpx.Response(404, json={"detail": "Document not found"})
+        if request.url.path == "/memories" and request.method == "POST":
+            return httpx.Response(409, json={"detail": "embedding dimension 8 does not match"})
         return httpx.Response(422, json={"detail": [{"msg": "q must not be blank"}]})
 
     server, _ = make_server(handler)
@@ -343,6 +519,11 @@ def test_http_error_is_returned_as_is_error_result() -> None:
     validation = call_tool(server, "search_knowledge", {"query": "ok"})
     assert validation["isError"] is True
     assert "q must not be blank" in validation["content"][0]["text"]
+
+    conflict = call_tool(server, "save_memory", {"content": "维度不符"})
+    assert conflict["isError"] is True
+    assert "HTTP 409" in conflict["content"][0]["text"]
+    assert "embedding dimension 8 does not match" in conflict["content"][0]["text"]
 
 
 def test_network_failure_is_returned_as_is_error_result() -> None:
@@ -399,7 +580,7 @@ def test_serve_loop_over_text_pipes() -> None:
     responses = [json.loads(line) for line in lines]
     assert [response["id"] for response in responses] == [1, 2, None, 3]
     assert responses[0]["result"]["serverInfo"]["name"] == "knowledge-mcp"
-    assert len(responses[1]["result"]["tools"]) == 4
+    assert len(responses[1]["result"]["tools"]) == 7
     assert responses[2]["error"]["code"] == mcp_server.PARSE_ERROR
     assert json.loads(responses[3]["result"]["content"][0]["text"]) == LIBRARIES
 
@@ -426,10 +607,13 @@ class _FakeKnowledgeApi(BaseHTTPRequestHandler):
         if self.headers.get("X-API-Key") != "kb_e2e_test_key":
             self._send(401, {"detail": "Invalid or revoked API key"})
             return
-        if self.path == "/libraries":
+        path = self.path.split("?", 1)[0]
+        if path == "/libraries":
             self._send(200, LIBRARIES)
-        elif self.path == "/documents/4/chunks":
+        elif path == "/documents/4/chunks":
             self._send(200, CHUNKS)
+        elif path == "/memories":
+            self._send(200, MEMORIES)
         else:
             self._send(404, {"detail": "Not Found"})
 
@@ -445,6 +629,10 @@ class _FakeKnowledgeApi(BaseHTTPRequestHandler):
             self._send(200, SEARCH_RESULT)
         elif self.path == "/queries/ask":
             self._send(200, ASK_RESULT)
+        elif self.path == "/memories":
+            self._send(201, MEMORY)
+        elif self.path == "/memories/search":
+            self._send(200, MEMORY_SEARCH_RESULT)
         else:
             self._send(404, {"detail": "Not Found"})
 
@@ -506,6 +694,35 @@ def test_subprocess_stdio_round_trip_against_real_http_server() -> None:
             "method": "tools/call",
             "params": {"name": "nope", "arguments": {}},
         },
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "save_memory",
+                "arguments": {
+                    "content": "向量库用 pgvector，不引入独立向量库。",
+                    "scope": "knowledge",
+                    "layer": "decision",
+                    "tags": ["architecture"],
+                },
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "search_memory",
+                "arguments": {"query": "向量库", "scope": "knowledge", "top_k": 3},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "list_memories", "arguments": {"scope": "knowledge"}},
+        },
     ]
     stdin_text = "\n".join(json.dumps(item, ensure_ascii=False) for item in requests) + "\n"
     try:
@@ -526,9 +743,9 @@ def test_subprocess_stdio_round_trip_against_real_http_server() -> None:
 
     assert completed.returncode == 0, completed.stderr
     lines = [line for line in completed.stdout.splitlines() if line.strip()]
-    assert len(lines) == 7, completed.stdout
+    assert len(lines) == 10, completed.stdout
     responses = {item["id"]: item for item in (json.loads(line) for line in lines)}
-    assert sorted(responses) == [1, 2, 3, 4, 5, 6, 7]
+    assert sorted(responses) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert responses[1]["result"]["protocolVersion"] == "2025-06-18"
     assert responses[2]["result"]["tools"][0]["name"] == "list_libraries"
     assert json.loads(responses[3]["result"]["content"][0]["text"]) == LIBRARIES
@@ -536,6 +753,9 @@ def test_subprocess_stdio_round_trip_against_real_http_server() -> None:
     assert json.loads(responses[5]["result"]["content"][0]["text"]) == ASK_RESULT
     assert json.loads(responses[6]["result"]["content"][0]["text"]) == CHUNKS
     assert responses[7]["error"]["code"] == mcp_server.INVALID_PARAMS
+    assert json.loads(responses[8]["result"]["content"][0]["text"]) == MEMORY
+    assert json.loads(responses[9]["result"]["content"][0]["text"]) == MEMORY_SEARCH_RESULT
+    assert json.loads(responses[10]["result"]["content"][0]["text"]) == MEMORIES
 
     # The MCP server really proxied to HTTP with the API key and preserved UTF-8.
     assert [(method, path) for method, path, _, _ in _FakeKnowledgeApi.seen] == [
@@ -543,9 +763,19 @@ def test_subprocess_stdio_round_trip_against_real_http_server() -> None:
         ("POST", "/queries"),
         ("POST", "/queries/ask"),
         ("GET", "/documents/4/chunks"),
+        ("POST", "/memories"),
+        ("POST", "/memories/search"),
+        ("GET", "/memories?scope=knowledge"),
     ]
     assert all(
         headers.get("x-api-key") == "kb_e2e_test_key" for _, _, headers, _ in _FakeKnowledgeApi.seen
     )
     assert _FakeKnowledgeApi.seen[1][3] == {"q": "向量检索", "mode": "keyword"}
     assert _FakeKnowledgeApi.seen[2][3] == {"q": "配额用尽怎么办", "top_k": 2}
+    assert _FakeKnowledgeApi.seen[4][3] == {
+        "content": "向量库用 pgvector，不引入独立向量库。",
+        "scope": "knowledge",
+        "layer": "decision",
+        "tags": ["architecture"],
+    }
+    assert _FakeKnowledgeApi.seen[5][3] == {"q": "向量库", "scope": "knowledge", "top_k": 3}

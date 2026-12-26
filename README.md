@@ -1,14 +1,15 @@
 # Knowledge
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 / M2 规范见 `docs/specs/`。
+个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）；项目偏好、决策与原子事实可通过 **Chat Memory**（M3）分层写入并复用同一套混合检索召回。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 / M2 / M3 规范见 `docs/specs/`。
 
 ## 功能概览
 
 - **混合检索（Hybrid Search + RRF）**：`hybrid`（默认）、`vector`、`keyword` 三种检索模式。`hybrid` 同时走 pgvector 余弦语义召回与 PostgreSQL 关键词召回，按 RRF（k=60）融合名次；每条命中带 `matched_by`（`vector` / `keyword` / 两者）、`vector_rank`、`keyword_rank`、`rrf_score` 等可解释字段，前端展示「向量+关键词」来源标记。
 - **API Key**（`/api-keys`）：创建时展示一次完整 `kb_...` Key，服务端只保存 SHA-256 摘要与 8 位前缀；支持 `X-API-Key` 或 `Authorization: Bearer kb_...` 访问知识库、文档、检索接口，吊销后立即 401；页面展示前缀、创建时间、最后使用时间并可确认吊销。
-- **MCP Server**：`src/app/mcp_server.py` 用纯标准库 JSON-RPC 2.0 over stdio 实现 MCP 协议，通过 HTTP 代理后端 API，暴露 `list_libraries`、`search_knowledge`、`ask_knowledge`、`get_document_chunks` 四个工具，Claude Code / Codex 可直接挂载。
+- **MCP Server**：`src/app/mcp_server.py` 用纯标准库 JSON-RPC 2.0 over stdio 实现 MCP 协议，通过 HTTP 代理后端 API，暴露 7 个工具：知识库 `list_libraries`、`search_knowledge`、`ask_knowledge`、`get_document_chunks`，以及 Chat Memory `save_memory`、`search_memory`、`list_memories`；Claude Code / Codex 可直接挂载。
+- **Chat Memory（M3 分层事实记忆）**：`/memories` 接口与 `memories` 表按用户隔离保存分层记忆——L0 原始 `raw`、L1 原子事实 `fact`（默认）、L2 稳定 `preference` / `decision`，带 `scope`（如项目名或 `global`）、`tags` 与可溯源 `source_ref`。`POST /memories/search` 复用 M1 的关键词打分与 RRF（k=60）融合，支持 `hybrid` / `vector` / `keyword` 并返回 `matched_by` 等可解释字段；前端「资产管理 → Chat_Memory」（`/chat-memory`）支持按 scope / layer 筛选、卡片式新建 / 编辑 / 删除与带「向量+关键词」来源标记的检索弹窗。本轮只做手工 / HTTP / MCP 写入与检索，不做 LLM 自动抽取。
 - **项目文档增量同步（M2）**：`POST /documents/sync` 按 `(library_id, source_path)` 与 `content_hash`（SHA-256）对比仓库文件清单，新增 / 变更才切块与 embedding，未变化零开销；`src/app/sync_cli.py` 纯标准库扫描目录、只上传 POSIX 相对路径，支持 `--dry-run`、`--prune`、`--json`、`--library`、`--ignore`、`--include-ext`。
-- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)，M2 增量同步规范见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)。
+- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)，M2 增量同步规范见 [`docs/specs/M2-doc-sync-cli.md`](docs/specs/M2-doc-sync-cli.md)，M3 Chat Memory 规范见 [`docs/specs/M3-chat-memory.md`](docs/specs/M3-chat-memory.md)。
 - **Wiki 知识库工作台**（`/wiki`）
   - 导入文档：粘贴文本，或拖拽/选择 `.txt` / `.md` / `.markdown` / `.json` / `.csv` 文件直传（UTF-8，≤ 2 MB，默认标题取文件名去扩展名）。
   - 知识库管理：新建、重命名、删除非默认知识库（删除带二次确认，会级联删除其中的文档与切片）；默认知识库受保护，不可重命名或删除。
@@ -69,6 +70,10 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 | POST | `/api-keys` | 创建 API Key（仅 JWT），`{ name }` → 201，响应中的完整 `key` **只返回这一次** |
 | GET | `/api-keys` | 当前用户未吊销的 Key 列表（仅 JWT，脱敏：只有 `key_prefix`，不含 `key` / `key_hash`） |
 | DELETE | `/api-keys/{id}` | 吊销 API Key（仅 JWT；软吊销、幂等 204；不存在或非本人 404） |
+| POST | `/memories` | 写入一条分层记忆 `{ content, scope?, layer?, title?, tags?, source_ref? }` → 201，对 `content` 计算 embedding；维度不符 409、embedding 失败 502；响应不含向量 |
+| GET | `/memories` | 列出当前用户的记忆，`scope?`、`layer?`（`raw`/`fact`/`preference`/`decision`）、`limit?`（默认 100，最大 500）、`offset?`；按 `updated_at` 倒序 |
+| POST | `/memories/search` | 检索记忆 `{ q, scope?, layer?, mode?, top_k? }`，`mode` 为 `hybrid`（默认）/ `vector` / `keyword`，返回 `{ mode, items }`，命中带 `matched_by` / 名次 / `rrf_score`（见「Chat Memory」） |
+| GET/PATCH/DELETE | `/memories/{id}` | 详情 / 编辑（仅 `content` 变更时重算 embedding；`source_ref: null` 清空）/ 删除（204）；仅限本人，他人或不存在 404 |
 
 ### 文件上传导入
 
@@ -318,6 +323,38 @@ curl -X DELETE http://localhost:8000/api-keys/<id> -H "Authorization: Bearer <jw
 - 使用 API Key 的请求完全等价于 Key 所属用户：数据按该用户隔离，访问他人知识库 / 文档 / Key 一律 404。
 - API Key 管理接口（`/api-keys`）只接受 JWT，泄露的 Key 不能自助签发或吊销 Key。
 
+### Chat Memory（M3 分层事实记忆）
+
+在控制台「资产管理 → Chat_Memory」（`/chat-memory`）管理记忆，或通过 HTTP / MCP 读写。每条记忆归属一个用户，带 `scope`（如项目名或 `global`）与 `layer`：
+
+| 层 | `layer` | 含义 |
+| --- | --- | --- |
+| L0 原始层 | `raw` | 会话原文片段、引用、未加工记录 |
+| L1 事实层 | `fact`（默认） | 原子事实，一条只讲一件事 |
+| L2 稳定层 | `preference` / `decision` | 跨会话稳定的偏好、已拍板的决策 |
+
+```bash
+# 写入（JWT 或 API Key 均可；title 省略时取正文首行，tags 为字符串数组）
+curl -X POST http://localhost:8000/memories \
+  -H "X-API-Key: kb_your_api_key_here" -H "Content-Type: application/json" \
+  -d '{"content": "向量库用 pgvector，不引入独立向量库。", "scope": "knowledge", "layer": "decision", "tags": ["architecture", "pgvector"], "source_ref": "codex/session-42"}'
+
+# 列表（scope / layer 过滤 + limit / offset 分页，按 updated_at 倒序）
+curl "http://localhost:8000/memories?scope=knowledge&layer=decision&limit=50" -H "X-API-Key: kb_your_api_key_here"
+
+# 检索：mode = hybrid（默认，向量 + 关键词 RRF 融合）/ vector / keyword（不调用 embedding）
+curl -X POST http://localhost:8000/memories/search \
+  -H "X-API-Key: kb_your_api_key_here" -H "Content-Type: application/json" \
+  -d '{"q": "向量库选型", "scope": "knowledge", "mode": "hybrid", "top_k": 5}'
+```
+
+- **检索**：`hybrid` 复用 M1 的关键词打分（`keyword_sql.py`，覆盖率 0.8 + 词频 0.2，haystack 为 `title + content + tags`）与 RRF（k=60，`fusion.py` 的 `fuse_rankings`）；命中带 `score`、`rrf_score`、`vector_rank`、`keyword_rank`、`vector_score`、`keyword_score`、`matched_by`（`["vector","keyword"]` / `["vector"]` / `["keyword"]`）。`scope` / `layer` 过滤在两路召回前生效；`keyword` 模式永不调用 embedding。
+- **向量**：只对 `content` 计算 embedding；`PATCH /memories/{id}` 仅在 `content` 变化时重算，维度不符返回 409、embedding 失败返回 502，旧内容与旧向量保持不变；检索时 embedding 失败返回 502。响应永不返回 `embedding` 字段。
+- **校验**：`content` 去空白后 1–8000 字符；`scope` 1–100 字符（默认 `global`）；`title` ≤ 200 字符（省略时取正文首行）；`tags` 按逗号拆分、去重，最多 20 个、单个 ≤ 50 字符；`source_ref` 只接受相对 POSIX 引用（拒绝前导 `/`、盘符、`..`），空串视为 `null`。
+- **隔离**：所有接口按 `user_id` 严格隔离，访问他人记忆与不存在一样返回 404。
+- **页面**：`/chat-memory` 支持按 scope / layer 筛选、卡片式新建 / 编辑 / 删除（删除二次确认）、检索弹窗切换「混合 / 语义 / 关键词」并展示「向量+关键词」来源标记与 RRF 分数。
+- **明确不做**：LLM 自动抽取对话记忆（L0→L1 蒸馏）、去重合并、访问衰减与过期清理；记忆不混入 `/queries` 的文档召回。完整契约见 [`docs/specs/M3-chat-memory.md`](docs/specs/M3-chat-memory.md)。
+
 ### MCP Server（Claude Code / Codex 挂载）
 
 `src/app/mcp_server.py` 是一个独立的 stdio MCP Server：换行分隔 JSON-RPC 2.0（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`），只用标准库实现协议，HTTP 调用复用已有依赖 `httpx`；它只代理后端 REST API，不直连数据库，因此可以指向任意可达的 `KNOWLEDGE_API_URL`。stdout 只输出协议消息，日志走 stderr。
@@ -328,6 +365,11 @@ curl -X DELETE http://localhost:8000/api-keys/<id> -H "Authorization: Bearer <jw
 | `search_knowledge` | `query`、`library_id?`、`mode?`（`hybrid` 默认 / `vector` / `keyword`）、`top_k?`（1–50，默认 5） | 调用 `POST /queries`，返回命中切片与 `matched_by` / 名次 / RRF 分 |
 | `ask_knowledge` | 同上 | 调用 `POST /queries/ask`，返回回答、引用与命中；未配置 LLM 时降级为 `retrieval_only` |
 | `get_document_chunks` | `document_id` | 调用 `GET /documents/{id}/chunks`，返回分块预览 |
+| `save_memory` | `content`、`scope?`、`layer?`（`raw`/`fact`/`preference`/`decision`，默认 `fact`）、`title?`、`tags?`（字符串数组） | 调用 `POST /memories`，写入一条分层记忆并返回完整记录 |
+| `search_memory` | `query`、`scope?`、`layer?`、`mode?`（`hybrid` 默认 / `vector` / `keyword`）、`top_k?`（1–50，默认 5） | 调用 `POST /memories/search`，返回命中记忆与 `matched_by` / 名次 / RRF 分 |
+| `list_memories` | `scope?`、`layer?`、`limit?`（1–500，默认 100） | 调用 `GET /memories`，按最近更新排序列出记忆（不调用 embedding） |
+
+工具返回体原样透传 API 的 JSON；非法参数（空 content、非法 layer / mode、越界 top_k / limit、未知参数等）返回 `isError: true` 且不发起 HTTP 请求。
 
 MCP Server 的环境变量（在宿主配置里设置，不写入仓库）：
 

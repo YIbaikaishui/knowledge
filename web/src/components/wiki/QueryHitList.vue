@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { FileText } from '@lucide/vue'
 import { computed } from 'vue'
+import { matchSourceBadge, scoreLabel, scoreTitle } from '@/lib/retrieval'
 import type { QueryHit } from '@/types/wiki'
 
 const props = withDefaults(
@@ -18,7 +19,6 @@ const props = withDefaults(
 )
 
 type Segment = { text: string; match: boolean }
-type SourceInfo = { label: string; className: string }
 
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 const ASCII_WORD = /^[a-z0-9_]+$/
@@ -69,75 +69,11 @@ function highlight(content: string, query: string): Segment[] {
     .map((part) => ({ text: part, match: terms.includes(part.toLowerCase()) }))
 }
 
-/** Badge describing which retrieval path(s) recalled the hit. */
-function sourceInfo(hit: QueryHit): SourceInfo | null {
-  const sources = hit.matched_by ?? []
-  const hasVector = sources.includes('vector')
-  const hasKeyword = sources.includes('keyword')
-  if (hasVector && hasKeyword) {
-    return {
-      label: '向量+关键词',
-      className:
-        'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
-    }
-  }
-  if (hasVector) {
-    return {
-      label: '向量',
-      className:
-        'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300',
-    }
-  }
-  if (hasKeyword) {
-    return {
-      label: '关键词',
-      className:
-        'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300',
-    }
-  }
-  return null
-}
-
-function formatScore(score: number) {
-  return Number.isFinite(score) ? score.toFixed(3) : '—'
-}
-
-/** Human-readable score: RRF for hybrid, keyword score for lexical-only, cosine otherwise. */
-function scoreLabel(hit: QueryHit): string {
-  if (!Number.isFinite(hit.score)) {
-    return '—'
-  }
-  if (hit.rrf_score != null) {
-    return `RRF ${hit.score.toFixed(4)}`
-  }
-  if (hit.matched_by?.includes('keyword') && !hit.matched_by?.includes('vector')) {
-    return `关键词 ${formatScore(hit.score)}`
-  }
-  return `余弦 ${formatScore(hit.score)}`
-}
-
-/** Tooltip explaining the ranks and raw scores behind the final score. */
-function scoreTitle(hit: QueryHit): string {
-  const parts: string[] = []
-  if (hit.vector_rank != null) {
-    const detail = hit.vector_score != null ? `（余弦 ${formatScore(hit.vector_score)}）` : ''
-    parts.push(`向量路第 ${hit.vector_rank} 名${detail}`)
-  }
-  if (hit.keyword_rank != null) {
-    const detail = hit.keyword_score != null ? `（关键词分 ${formatScore(hit.keyword_score)}）` : ''
-    parts.push(`关键词路第 ${hit.keyword_rank} 名${detail}`)
-  }
-  if (hit.rrf_score != null) {
-    parts.push(`RRF(k=60) = ${hit.rrf_score.toFixed(5)}`)
-  }
-  return parts.join(' · ')
-}
-
 const rendered = computed(() =>
   props.hits.map((hit) => ({
     hit,
     segments: highlight(hit.content, props.query),
-    source: sourceInfo(hit),
+    source: matchSourceBadge(hit.matched_by),
     scoreLabel: scoreLabel(hit),
     scoreTitle: scoreTitle(hit),
   })),
