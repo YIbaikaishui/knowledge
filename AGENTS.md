@@ -77,10 +77,13 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | GET/POST/PATCH/DELETE | `/libraries` | Bearer |
 | POST | `/documents` | Bearer (JSON `{title, content, library_id?}`) |
 | POST | `/documents/upload` | Bearer (multipart `file` + optional `title`, `library_id`; UTF-8 text ≤ 2 MB) |
-| GET | `/documents` | Bearer |
+| GET | `/documents` | Bearer — `library_id?`, `limit?` (default 100, max 500), `offset?` |
+| POST | `/documents/reindex` | Bearer — batch re-embed `library_id?` (owned library or all of the caller's libraries) → `{reindexed_documents, reindexed_chunks}` |
+| GET | `/documents/{id}/chunks` | Bearer — chunk previews `[{chunk_index, char_count, content}]`, no embeddings |
 | GET/PATCH/DELETE | `/documents/{id}` | Bearer; PATCH edits `title`/`content`, content changes re-chunk + re-embed |
 | POST | `/documents/{id}/reindex` | Bearer |
 | POST | `/queries` | Bearer → ranked **Chunks** |
+| POST | `/queries/ask` | Bearer → retrieved hits + optional LLM answer & citations; degrades to `retrieval_only` without `LLM_API_KEY`, 502 on LLM failure |
 
 ### Module structure (vertical slices)
 
@@ -100,9 +103,9 @@ Cross-module wiring today: `auth` → `user` (service/schemas/`CurrentUser`); `d
 
 This project was previously a flat `fastgen-cli` `app/modules/` layout with an auto-maintained registry. That registry is **gone** — do not reintroduce module-style auto-mounting or hand-edit any registry. `fastgen` tooling is still a local editable dependency but is no longer the canonical way to add backend features; follow the vertical-slice structure above instead.
 
-### RAG (ingest + retrieve)
+### RAG (ingest + retrieve + optional answer)
 
-v1 has no LLM generation. Product language is in `CONTEXT.md` (**Library** / **Document** / **Chunk** / **Query**).
+Retrieval needs no LLM. Product language is in `CONTEXT.md` (**Library** / **Document** / **Chunk** / **Query**).
 
 - A **User** owns **Libraries** (default library is created on first list/ingest). **Documents** belong to one **Library**. **Chunks** are an implementation detail of ingest — no `/chunks` API.
 - Ingest: `POST /documents` with `{title, content, library_id?}`. Query: `POST /queries` with `{q, library_id?, top_k?}`. All require Bearer auth; isolation is per library owner.
@@ -110,7 +113,8 @@ v1 has no LLM generation. Product language is in `CONTEXT.md` (**Library** / **D
 - Embedding writes go through `app/infrastructure/vector.py` `EmbeddingVector`; its `bind_expression` casts bound params to `vector` so SQLAlchemy's multi-row `insertmanyvalues` keeps working with the asyncpg pgvector codec.
 - Embeddings: `app/infrastructure/embeddings.py`. Default `EMBEDDING_PROVIDER=hash` (deterministic, for tests/first run). Set `openai` plus `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` for real semantic search (OpenAI-compatible, including Ollama).
 - PostgreSQL + pgvector is required (`make db`). Embeddings live in a `vector` column; retrieval uses cosine distance (`<=>`). `create_all` plus `CREATE EXTENSION vector` and an HNSW index run in `init_db()`.
-- Do not add a `chunk`, `embedding`, or `rag` domain feature (they are infrastructure/application concerns only). Do not put LLM calls in v1 `QueryService`.
+- Do not add a `chunk`, `embedding`, or `rag` domain feature (they are infrastructure/application concerns only). `POST /queries/ask` (LLM grounded answering) lives in `modules/query` and is a mode of **Query**: `app/infrastructure/llm.py` talks to an OpenAI-compatible `/chat/completions` endpoint (`LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`, optional, never validated at startup). No key → `mode="retrieval_only"` with `answer=null`; LLM failure → 502. `POST /queries` stays retrieval-only.
+- `GET /documents` is paginated (`limit` default 100, `offset` 0) but still returns a plain list; `POST /documents/reindex` computes every new vector before a single commit so dimension/provider failures never corrupt stored embeddings.
 
 ### Tests
 

@@ -1,16 +1,17 @@
 # Knowledge
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时按语义召回相关切片。v1 只做入库 + 向量检索，不生成回答。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`。
+个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时按语义召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`。
 
 ## 功能概览
 
 - **Wiki 知识库工作台**（`/wiki`）
   - 导入文档：粘贴文本，或拖拽/选择 `.txt` / `.md` / `.markdown` / `.json` / `.csv` 文件直传（UTF-8，≤ 2 MB，默认标题取文件名去扩展名）。
   - 知识库管理：新建、重命名、删除非默认知识库（删除带二次确认，会级联删除其中的文档与切片）；默认知识库受保护，不可重命名或删除。
-  - 文档表格：查看详情、编辑标题与正文（保存后自动重新切块并重算向量）、按当前 embedding 模型「重建向量」、单条或批量删除。
-  - 检索弹窗：返回命中切片、来源文档标题与相似度分数，并对命中片段中的查询关键词做纯前端安全高亮（文本节点渲染，不使用 `v-html`）。
+  - 文档表格：查看详情（原文 / 分块预览 Tab 切换，展示分块序号、字数和内容）、编辑标题与正文（保存后自动重新切块并重算向量）、按当前 embedding 模型「重建向量」、按当前知识库「全部重建向量」、单条或批量删除。
+  - 检索与问答弹窗：「片段检索 / AI 问答」两种模式。片段检索返回命中切片、来源文档标题与相似度分数，并对命中片段中的查询关键词做纯前端安全高亮（文本节点渲染，不使用 `v-html`）；AI 问答配置 LLM 后展示回答正文与可点击的引用来源卡片（点击可直接打开对应文档的分块预览并定位高亮该分块），未配置时提示当前处于纯检索模式并只返回检索片段。
+- **RAG 问答闭环**：`POST /queries/ask` 先做向量检索，再由可选的 OpenAI 兼容 LLM 基于检索片段生成回答并标注 `[1]` / `[2]` 引用；无命中、无 key、LLM 故障都有明确降级或错误语义。
 - **账户安全**：`/users` 仅允许操作自己的账号，跨用户读写删返回 403；公开注册走 `/auth/register`。
-- **检索模式提示**：`GET /health` 返回当前 embedding 配置，前端在 `hash` 演示模式下给出提示。
+- **检索模式提示**：`GET /health` 返回当前 embedding 与 LLM 配置，前端据此提示是否处于演示模式 / 纯检索模式。
 
 ## 快速开始
 
@@ -40,7 +41,7 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/health` | 服务与 embedding 配置 |
+| GET | `/health` | 服务、embedding 与 LLM 配置：`embedding_provider` / `embedding_model` / `embedding_dimension` / `llm_configured` / `llm_model`（未配置时为 `null`） |
 | POST | `/auth/register` / `/auth/login` | 注册 / 登录，登录返回 `{ access_token, token_type }` |
 | GET | `/auth/me` | 当前登录用户 |
 | GET | `/users` | 仅返回当前用户自己（不泄露其他用户列表） |
@@ -50,12 +51,15 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 | GET/PATCH/DELETE | `/libraries/{id}` | 详情 / 重命名 / 删除；只能访问自己的库，默认库不可删除（409） |
 | POST | `/documents` | 以 JSON `{ title, content, library_id? }` 导入文档 |
 | POST | `/documents/upload` | 以 `multipart/form-data` 上传 UTF-8 文本文件（见下文） |
-| GET | `/documents` | 列出当前库文档，可带 `library_id` |
+| GET | `/documents` | 列出文档，可带 `library_id`、`limit`（默认 100，最大 500）、`offset`（默认 0），见「文档列表分页」 |
+| POST | `/documents/reindex` | 批量重建向量，可选 `library_id` 限定知识库；返回 `{ reindexed_documents, reindexed_chunks }` |
 | GET | `/documents/{id}` | 文档详情（含完整正文），仅限自己的文档，否则 404 |
+| GET | `/documents/{id}/chunks` | 分块预览：按序号升序返回 `[{ chunk_index, char_count, content }]`，不含 embedding 向量 |
 | PATCH | `/documents/{id}` | 编辑 `title` 和/或 `content`（见下文） |
 | POST | `/documents/{id}/reindex` | 按当前 embedding 模型重算该文档已有切片的向量 |
 | DELETE | `/documents/{id}` | 删除文档及其切片 |
 | POST | `/queries` | 语义检索 `{ q, library_id?, top_k? }`，返回带来源标题与分数的切片 |
+| POST | `/queries/ask` | 检索增强问答 `{ q, library_id?, top_k? }`，返回 `mode` / `answer` / `citations` / `hits` / `notice`（见「AI 问答」） |
 
 ### 文件上传导入
 
@@ -95,6 +99,83 @@ curl -X POST http://localhost:8000/documents/upload \
   - embedding 维度与存储列不一致时返回 409，且原文档标题、正文与切片保持不变（先完成校验与向量计算，再落库）。
   - 跨用户或文档不存在返回 404。
 
+### 分块预览
+
+`GET /documents/{id}/chunks` 返回该文档的分块列表（仅本人文档，不存在或非本人返回 404），按 `chunk_index` 升序：
+
+```json
+[
+  { "chunk_index": 0, "char_count": 500, "content": "第一块正文……" },
+  { "chunk_index": 1, "char_count": 412, "content": "第二块正文……" }
+]
+```
+
+- `chunk_index` 即切片序号 `ordinal`（从 0 开始），`char_count` 为该分块字符数。
+- 不返回 embedding 向量，避免响应过大。前端文档详情弹窗的「分块预览」Tab 调用该接口排查切块效果。
+
+### 文档列表分页
+
+`GET /documents` 支持可选查询参数，响应仍是文档数组（结构不变，向后兼容）：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `library_id` | 默认库 | 只列出指定知识库（必须是自己的库，否则 404） |
+| `limit` | `100` | 每页数量，取值 1–500；超出范围返回 422 |
+| `offset` | `0` | 跳过的文档数，按文档 id 升序；超出总数返回 `[]` |
+
+不传 `limit` 时最多返回 100 条；需要更多请显式分页拉取。
+
+### 批量重建向量
+
+`POST /documents/reindex` 按当前 embedding 配置重算分块向量（只重算已有切片的向量，不重新切块）：
+
+- 可选查询参数 `library_id`：只重建该知识库（必须是自己的库，否则 404）；省略时重建当前用户**全部知识库**下的全部文档。
+- 成功返回 `{ "reindexed_documents": 3, "reindexed_chunks": 14 }`（无文档时为 `0 / 0`，无分块的文档会被跳过）。
+- 先完成全部向量计算再一次性落库：embedding 维度与存储列不一致返回 409，上游 embedding 调用失败返回 502，两种情况都不会改动任何旧向量。
+- 需要登录，且作用范围始终限定在当前用户自己的文档内。
+
+### AI 问答（RAG）
+
+`POST /queries/ask`，请求体与 `POST /queries` 相同：`{ "q": "...", "library_id"?: number, "top_k"?: number }`（`top_k` 默认 5，范围 1–50）。流程：先走向量检索取 top_k 个命中，再视配置决定是否调用 LLM。
+
+| 场景 | `mode` | `answer` | `hits` | `citations` | HTTP |
+| --- | --- | --- | --- | --- | --- |
+| 未配置 `LLM_API_KEY` | `retrieval_only` | `null` | 检索命中 | `[]` | 200 |
+| 检索无命中（知识库为空） | `retrieval_only` | `null` | `[]` | `[]` | 200 |
+| 已配置 LLM 且生成成功 | `llm` | 回答正文 | 检索命中 | 引用来源 | 200 |
+| 已配置 LLM 但调用失败 / 返回异常 | — | — | — | — | 502 |
+| `library_id` 不存在或不属于当前用户 | — | — | — | — | 404 |
+
+响应示例（已配置 LLM）：
+
+```json
+{
+  "library_id": 1,
+  "mode": "llm",
+  "answer": "猫喜欢在阳光下睡觉 [1]，而狗在夜里吠叫 [2]。",
+  "citations": [
+    { "ref": 1, "document_id": 10, "title": "Cats", "chunk_index": 0, "score": 0.93 },
+    { "ref": 2, "document_id": 11, "title": "Dogs", "chunk_index": 0, "score": 0.51 }
+  ],
+  "hits": [
+    {
+      "chunk_id": 21,
+      "document_id": 10,
+      "document_title": "Cats",
+      "ordinal": 0,
+      "content": "Cats sleep in sunbeams.",
+      "score": 0.93
+    }
+  ],
+  "notice": null
+}
+```
+
+- **严格基于片段**：系统提示词要求模型只使用本次检索传入的片段作答，用 `[1]`、`[2]` 标注引用，信息不足时明确说明，不用外部知识。
+- **引用编号**：`citations[].ref` 从 1 开始，与回答中的 `[ref]` 及传给模型的片段编号一一对应；`chunk_index` 与分块预览的 `chunk_index` 相同（从 0 开始），前端据此直接打开对应文档的分块预览并定位高亮。
+- **降级提示**：`retrieval_only` 时 `notice` 给出清晰提示（未配置 LLM / 未检索到内容）；未配置 key 时仍会返回检索到的 `hits`，不会 500。
+- 前端检索弹窗的「AI 问答」Tab 在未配置 LLM 时展示纯检索模式提示与命中片段；配置后展示回答正文与可点击的引用来源卡片。
+
 ### 用户与权限
 
 - 所有 `/users` 接口都是自助语义：`GET /users` 只返回当前登录用户；`GET/PATCH/DELETE /users/{id}` 只能操作自己，操作他人账号返回 403，用户不存在返回 404。
@@ -113,9 +194,34 @@ curl -X POST http://localhost:8000/documents/upload \
 | `EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | OpenAI 兼容服务地址（OpenAI、Ollama、vLLM 等） |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | 模型名 |
 | `EMBEDDING_DIMENSION` | `1536` | 必须等于模型实际输出维度，同时决定 `chunks.embedding` 的 `vector(n)` 列宽 |
+| `LLM_API_KEY` | 空 | 可选的 OpenAI 兼容对话模型密钥；为空时 `POST /queries/ask` 走纯检索降级，不阻塞启动、不报错 |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI 兼容对话服务地址（OpenAI、Ollama、vLLM 等） |
+| `LLM_MODEL` | `gpt-4o-mini` | 对话模型名；`LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL` 任一为空都视为未配置 |
+| `LLM_TIMEOUT_SECONDS` | `60` | 调用对话模型的超时时间（秒） |
 | `JWT_SECRET` | 模板默认值 | 部署前务必替换为随机值 |
 
-`GET /health` 返回当前 `embedding_provider`、`embedding_model`、`embedding_dimension`。前端 Wiki 页和检索弹窗据此显示当前检索模式：`hash` 下会提示「演示模式：仅原文命中，配置真实 embedding 后生效」。
+`GET /health` 返回当前 `embedding_provider`、`embedding_model`、`embedding_dimension`，以及 `llm_configured`（bool）与 `llm_model`（已配置时为模型名，否则 `null`）。前端 Wiki 页和检索弹窗据此显示当前检索模式：`hash` 下会提示「演示模式：仅原文命中，配置真实 embedding 后生效」；未配置 LLM 时提示「纯检索模式：未配置 LLM（LLM_API_KEY）」。
+
+### 接入可选 LLM 问答（OpenAI 兼容）
+
+不配置 LLM 也能正常使用全部检索功能。需要 AI 问答时在 `.env` 补充（密钥只放本地 `.env`，不要提交到仓库）：
+
+```dotenv
+LLM_API_KEY=your-api-key
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_MODEL=gpt-4o-mini
+# LLM_TIMEOUT_SECONDS=60
+```
+
+使用本地 Ollama 示例（API key 填任意非空占位值即可）：
+
+```dotenv
+LLM_API_KEY=ollama
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=qwen2.5:7b
+```
+
+重启 API 后 `GET /health` 的 `llm_configured` 变为 `true`，`POST /queries/ask` 会调用 `{LLM_BASE_URL}/chat/completions`。调用失败（上游 5xx、超时、返回体缺少 `choices[0].message.content` 等）返回 502 并透传原因；未配置 key、检索无命中时仍返回 200 的 `retrieval_only` 降级响应。
 
 ### 接入真实 embedding（Ollama 示例）
 
@@ -133,14 +239,17 @@ EMBEDDING_MODEL=nomic-embed-text
 EMBEDDING_DIMENSION=768
 ```
 
-重启 API 后新导入的文档会直接使用真实向量；已有文档需要按当前 provider 重算切片向量：
+重启 API 后新导入的文档会直接使用真实向量；已有文档需要按当前 provider 重算切片向量：单篇用 `POST /documents/<document_id>/reindex`，当前知识库全部文档用 `POST /documents/reindex?library_id=<library_id>`（不传 `library_id` 则重算当前用户全部知识库）：
 
 ```bash
 curl -X POST http://localhost:8000/documents/<document_id>/reindex \
   -H "Authorization: Bearer <token>"
+
+curl -X POST "http://localhost:8000/documents/reindex?library_id=<library_id>" \
+  -H "Authorization: Bearer <token>"
 ```
 
-`reindex` 只重算该文档已有切片的 embedding（不重新切块），成功返回更新后的文档；文档不属于当前用户返回 404；embedding 服务失败返回 502。
+单篇 `reindex` 只重算该文档已有切片的 embedding（不重新切块），成功返回更新后的文档；文档不属于当前用户返回 404；embedding 服务失败返回 502。批量 `reindex` 返回重建的文档数与分块数，维度不符返回 409 且不改动任何旧向量。
 
 ### 切换模型与维度
 

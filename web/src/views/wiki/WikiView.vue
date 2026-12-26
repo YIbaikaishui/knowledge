@@ -13,9 +13,16 @@ import QueryDialog from '@/components/wiki/QueryDialog.vue'
 import { useWiki } from '@/composables/useWiki'
 import { apiErrorMessage } from '@/lib/api-error'
 import { formatDateTime, formatNumber } from '@/lib/format'
-import type { DocumentRead, DocumentUpdate, IngestPayload, LibraryRead } from '@/types/wiki'
+import type {
+  AskCitation,
+  DocumentRead,
+  DocumentUpdate,
+  IngestPayload,
+  LibraryRead,
+} from '@/types/wiki'
 
 type DocumentRow = DocumentRead & { chars: number }
+type DocumentViewTarget = { tab: 'content' | 'chunks'; chunkIndex?: number | null }
 
 const {
   libraries,
@@ -25,6 +32,13 @@ const {
   selectedLibraryId,
   hits,
   lastQuery,
+  askResult,
+  askError,
+  asking,
+  lastAskQuery,
+  chunks,
+  chunksLoading,
+  chunksError,
   queryText,
   loading,
   searching,
@@ -39,8 +53,11 @@ const {
   fetchDocument,
   updateDocument,
   reindexDocument,
+  reindexAll,
+  loadChunks,
   removeDocument,
   search,
+  ask,
 } = useWiki()
 
 const columns: ProColumn[] = [
@@ -73,9 +90,13 @@ const confirmLibraryOpen = ref(false)
 
 const viewing = ref<DocumentRead | null>(null)
 const viewOpen = ref(false)
+const viewInitialTab = ref<'content' | 'chunks'>('content')
+const viewFocusChunk = ref<number | null>(null)
 const documentSaving = ref(false)
 const documentSaveError = ref('')
 const reindexingId = ref<number | null>(null)
+const confirmReindexAllOpen = ref(false)
+const batchReindexing = ref(false)
 
 const pendingDelete = ref<number[]>([])
 const confirmOpen = ref(false)
@@ -123,6 +144,13 @@ const libraryDeleteDescription = computed(() =>
     ? `将删除知识库「${pendingLibraryDelete.value.name}」及其全部文档与切片，此操作不可撤销。`
     : '',
 )
+const reindexAllDescription = computed(() => {
+  const name = currentLibrary.value?.name ?? '当前知识库'
+  const model = health.value
+    ? `当前 embedding 模型（${health.value.embedding_model}，${health.value.embedding_dimension} 维）`
+    : '当前 embedding 模型'
+  return `将按${model}重算知识库「${name}」内全部文档的分块向量（不重新切块），已有向量会被覆盖，文档较多时需要一些时间。`
+})
 
 watch(selectedLibraryId, (id) => {
   draft.libraryId = id
@@ -277,10 +305,19 @@ async function confirmDelete() {
   pendingDelete.value = []
 }
 
-function openView(document: DocumentRead) {
+function presentDocument(
+  document: DocumentRead,
+  target?: DocumentViewTarget,
+  refresh = true,
+) {
   viewing.value = document
+  viewInitialTab.value = target?.tab ?? 'content'
+  viewFocusChunk.value = target?.chunkIndex ?? null
   viewOpen.value = true
   documentSaveError.value = ''
+  if (!refresh) {
+    return
+  }
   void (async () => {
     try {
       const fresh = await fetchDocument(document.id)
@@ -291,6 +328,28 @@ function openView(document: DocumentRead) {
       // Keep showing the list snapshot if the detail refresh fails.
     }
   })()
+}
+
+function openView(document: DocumentRead) {
+  presentDocument(document)
+}
+
+function onLoadChunks() {
+  if (viewing.value) {
+    void loadChunks(viewing.value.id)
+  }
+}
+
+async function onOpenCitation(citation: AskCitation) {
+  actionError.value = ''
+  actionNotice.value = ''
+  queryOpen.value = false
+  try {
+    const document = await fetchDocument(citation.document_id)
+    presentDocument(document, { tab: 'chunks', chunkIndex: citation.chunk_index }, false)
+  } catch (err) {
+    actionError.value = `打开引用来源失败：${apiErrorMessage(err)}`
+  }
 }
 
 async function saveDocument(payload: DocumentUpdate) {
@@ -318,7 +377,7 @@ async function saveDocument(payload: DocumentUpdate) {
 }
 
 async function onReindex(document: DocumentRead) {
-  if (reindexingId.value !== null) {
+  if (reindexingId.value !== null || batchReindexing.value) {
     return
   }
   reindexingId.value = document.id
@@ -334,6 +393,32 @@ async function onReindex(document: DocumentRead) {
     actionError.value = `重建向量失败：${apiErrorMessage(err)}`
   } finally {
     reindexingId.value = null
+  }
+}
+
+function askReindexAll() {
+  if (selectedLibraryId.value === null || batchReindexing.value) {
+    return
+  }
+  confirmReindexAllOpen.value = true
+}
+
+async function confirmReindexAll() {
+  confirmReindexAllOpen.value = false
+  if (selectedLibraryId.value === null || batchReindexing.value) {
+    return
+  }
+  const libraryName = currentLibrary.value?.name ?? '当前知识库'
+  batchReindexing.value = true
+  actionError.value = ''
+  actionNotice.value = ''
+  try {
+    const result = await reindexAll(selectedLibraryId.value)
+    actionNotice.value = `已重建「${libraryName}」的向量：${result.reindexed_documents} 篇文档、${result.reindexed_chunks} 个分块`
+  } catch (err) {
+    actionError.value = `全部重建向量失败：${apiErrorMessage(err)}`
+  } finally {
+    batchReindexing.value = false
   }
 }
 
@@ -412,6 +497,20 @@ function preview(content: string) {
           <Search class="size-3.5" />
           检索知识库
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="selectedLibraryId === null || documents.length === 0 || batchReindexing"
+          :title="
+            documents.length === 0
+              ? '当前知识库还没有文档'
+              : '按当前 embedding 模型重算当前知识库全部文档的分块向量'
+          "
+          @click="askReindexAll"
+        >
+          <RefreshCw :class="['size-3.5', batchReindexing && 'animate-spin']" />
+          {{ batchReindexing ? '重建中…' : '全部重建向量' }}
+        </Button>
         <Button size="sm" variant="outline" @click="openCreateLibrary">
           <Plus class="size-3.5" />
           新建知识库
@@ -472,7 +571,7 @@ function preview(content: string) {
             type="button"
             class="text-primary inline-flex cursor-pointer items-center gap-1 text-xs hover:underline disabled:cursor-not-allowed disabled:opacity-50"
             title="按当前 embedding 模型重算该文档的切片向量"
-            :disabled="reindexingId !== null"
+            :disabled="reindexingId !== null || batchReindexing"
             @click="onReindex(row)"
           >
             <RefreshCw :class="['size-3.5', reindexingId === row.id && 'animate-spin']" />
@@ -520,14 +619,34 @@ function preview(content: string) {
       :library-name="currentLibrary?.name ?? '当前知识库'"
       :health="health"
       :matched-query="lastQuery"
+      :asking="asking"
+      :ask-result="askResult"
+      :ask-error="askError"
+      :ask-query="lastAskQuery"
       @search="search"
+      @ask="ask"
+      @open-citation="onOpenCitation"
     />
     <DocumentViewDialog
       v-model:open="viewOpen"
       :document="viewing"
       :saving="documentSaving"
       :error="documentSaveError"
+      :chunks="chunks"
+      :chunks-loading="chunksLoading"
+      :chunks-error="chunksError"
+      :initial-tab="viewInitialTab"
+      :focus-chunk-index="viewFocusChunk"
       @save="saveDocument"
+      @load-chunks="onLoadChunks"
+    />
+    <ConfirmDialog
+      v-model:open="confirmReindexAllOpen"
+      title="确认全部重建向量"
+      :description="reindexAllDescription"
+      confirm-text="重建向量"
+      :pending="batchReindexing"
+      @confirm="confirmReindexAll"
     />
     <ConfirmDialog
       v-model:open="confirmOpen"

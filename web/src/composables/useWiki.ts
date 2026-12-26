@@ -4,7 +4,15 @@ import * as healthApi from '@/api/health'
 import * as librariesApi from '@/api/libraries'
 import * as queriesApi from '@/api/queries'
 import { apiErrorMessage } from '@/lib/api-error'
-import type { DocumentRead, DocumentUpdate, HealthRead, LibraryRead, QueryHit } from '@/types/wiki'
+import type {
+  AskResult,
+  ChunkPreview,
+  DocumentRead,
+  DocumentUpdate,
+  HealthRead,
+  LibraryRead,
+  QueryHit,
+} from '@/types/wiki'
 
 export function useWiki() {
   const libraries = ref<LibraryRead[]>([])
@@ -15,11 +23,34 @@ export function useWiki() {
   const queryText = ref('')
   /** Trimmed query string that produced ``hits``; drives keyword highlighting. */
   const lastQuery = ref('')
+  const askResult = ref<AskResult | null>(null)
+  const askError = ref('')
+  const asking = ref(false)
+  /** Trimmed query string that produced ``askResult``; drives keyword highlighting. */
+  const lastAskQuery = ref('')
+  const chunks = ref<ChunkPreview[]>([])
+  const chunksLoading = ref(false)
+  const chunksError = ref('')
+  /** Document whose chunks are currently cached in ``chunks``. */
+  const chunksDocumentId = ref<number | null>(null)
   const loading = ref(false)
   const searching = ref(false)
   const error = ref('')
 
   const demoMode = computed(() => health.value?.embedding_provider === 'hash')
+
+  function resetAsk() {
+    askResult.value = null
+    askError.value = ''
+    lastAskQuery.value = ''
+  }
+
+  function resetChunks() {
+    chunks.value = []
+    chunksError.value = ''
+    chunksDocumentId.value = null
+    chunksLoading.value = false
+  }
 
   async function loadHealth() {
     try {
@@ -65,6 +96,8 @@ export function useWiki() {
     selectedLibraryId.value = id
     hits.value = []
     lastQuery.value = ''
+    resetAsk()
+    resetChunks()
     await loadDocuments()
   }
 
@@ -89,6 +122,8 @@ export function useWiki() {
     if (selectedLibraryId.value === id) {
       hits.value = []
       lastQuery.value = ''
+      resetAsk()
+      resetChunks()
       const fallback = libraries.value.find((item) => item.is_default) ?? libraries.value[0]
       selectedLibraryId.value = fallback ? fallback.id : null
     }
@@ -132,6 +167,11 @@ export function useWiki() {
     if (payload.content !== undefined) {
       hits.value = []
       lastQuery.value = ''
+      resetAsk()
+      // The chunk list of this document changed; drop the cached preview.
+      if (chunksDocumentId.value === id) {
+        resetChunks()
+      }
     }
     return data
   }
@@ -144,7 +184,41 @@ export function useWiki() {
     }
     hits.value = []
     lastQuery.value = ''
+    resetAsk()
     return data
+  }
+
+  async function reindexAll(libraryId: number) {
+    const { data } = await documentsApi.reindexAllDocuments(libraryId)
+    hits.value = []
+    lastQuery.value = ''
+    resetAsk()
+    return data
+  }
+
+  /** Lazily load (and cache per document) the chunk preview of one document. */
+  async function loadChunks(documentId: number) {
+    if (chunksDocumentId.value === documentId && !chunksError.value) {
+      return
+    }
+    chunksDocumentId.value = documentId
+    chunks.value = []
+    chunksError.value = ''
+    chunksLoading.value = true
+    try {
+      const { data } = await documentsApi.listDocumentChunks(documentId)
+      if (chunksDocumentId.value === documentId) {
+        chunks.value = data
+      }
+    } catch (err) {
+      if (chunksDocumentId.value === documentId) {
+        chunksError.value = apiErrorMessage(err)
+      }
+    } finally {
+      if (chunksDocumentId.value === documentId) {
+        chunksLoading.value = false
+      }
+    }
   }
 
   async function removeDocument(id: number) {
@@ -153,6 +227,10 @@ export function useWiki() {
     hits.value = hits.value.filter((hit) => hit.document_id !== id)
     if (hits.value.length === 0) {
       lastQuery.value = ''
+    }
+    resetAsk()
+    if (chunksDocumentId.value === id) {
+      resetChunks()
     }
   }
 
@@ -178,6 +256,30 @@ export function useWiki() {
     }
   }
 
+  async function ask() {
+    const q = queryText.value.trim()
+    if (!q || selectedLibraryId.value === null) {
+      return
+    }
+    asking.value = true
+    askError.value = ''
+    try {
+      const { data } = await queriesApi.askQuery({
+        q,
+        library_id: selectedLibraryId.value,
+        top_k: 5,
+      })
+      askResult.value = data
+      lastAskQuery.value = q
+    } catch (err) {
+      askResult.value = null
+      lastAskQuery.value = ''
+      askError.value = apiErrorMessage(err)
+    } finally {
+      asking.value = false
+    }
+  }
+
   return {
     libraries,
     documents,
@@ -186,6 +288,13 @@ export function useWiki() {
     selectedLibraryId,
     hits,
     lastQuery,
+    askResult,
+    askError,
+    asking,
+    lastAskQuery,
+    chunks,
+    chunksLoading,
+    chunksError,
     queryText,
     loading,
     searching,
@@ -200,7 +309,10 @@ export function useWiki() {
     fetchDocument,
     updateDocument,
     reindexDocument,
+    reindexAll,
+    loadChunks,
     removeDocument,
     search,
+    ask,
   }
 }

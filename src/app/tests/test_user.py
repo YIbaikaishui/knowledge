@@ -42,6 +42,8 @@ async def test_health(client: AsyncClient) -> None:
         "embedding_provider": settings.embedding_provider,
         "embedding_model": settings.embedding_model,
         "embedding_dimension": settings.embedding_dimension,
+        "llm_configured": settings.llm_configured,
+        "llm_model": (settings.llm_model.strip() or None) if settings.llm_configured else None,
     }
 
 

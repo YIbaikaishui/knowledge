@@ -55,9 +55,47 @@ export type QueryRequest = {
   top_k?: number
 }
 
+/** One chunk of a document without its embedding vector (chunk_index is 0-based). */
+export type ChunkPreview = {
+  chunk_index: number
+  char_count: number
+  content: string
+}
+
+export type ReindexResult = {
+  reindexed_documents: number
+  reindexed_chunks: number
+}
+
+export type AskCitation = {
+  /** 1-based number matching the `[ref]` markers in the answer. */
+  ref: number
+  document_id: number
+  title: string
+  chunk_index: number
+  score: number
+}
+
+export type AskResult = {
+  library_id: number
+  mode: 'llm' | 'retrieval_only'
+  answer: string | null
+  citations: AskCitation[]
+  hits: QueryHit[]
+  notice: string | null
+}
+
+export type AskRequest = {
+  q: string
+  library_id?: number | null
+  top_k?: number
+}
+
 export type HealthRead = {
   status: string
   embedding_provider: string
   embedding_model: string
   embedding_dimension: number
+  llm_configured: boolean
+  llm_model: string | null
 }

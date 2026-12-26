@@ -42,3 +42,18 @@ class DocumentRead(DocumentBase):
     status: str
     error: str | None
     created_at: datetime
+
+
+class ChunkPreview(BaseModel):
+    """One chunk's text and size for previews; the embedding vector is never exposed."""
+
+    chunk_index: int
+    char_count: int
+    content: str
+
+
+class ReindexResult(BaseModel):
+    """Outcome of a batch reindex over the chunks of the selected documents."""
+
+    reindexed_documents: int
+    reindexed_chunks: int

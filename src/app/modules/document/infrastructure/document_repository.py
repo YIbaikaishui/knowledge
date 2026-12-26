@@ -4,6 +4,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.document.domain.model import Chunk, Document
+from app.modules.library.domain.model import Library
 
 
 class SqlDocumentRepository:
@@ -21,9 +22,23 @@ class SqlDocumentRepository:
     async def get(self, document_id: int) -> Document | None:
         return await self._session.get(Document, document_id)
 
-    async def list_by_library(self, library_id: int) -> list[Document]:
+    async def list_by_library(
+        self, library_id: int, *, limit: int | None = None, offset: int = 0
+    ) -> list[Document]:
+        statement = select(Document).where(Document.library_id == library_id).order_by(Document.id)
+        if limit is not None:
+            statement = statement.limit(limit)
+        if offset:
+            statement = statement.offset(offset)
+        result = await self._session.scalars(statement)
+        return list(result)
+
+    async def list_by_user(self, user_id: int) -> list[Document]:
         result = await self._session.scalars(
-            select(Document).where(Document.library_id == library_id).order_by(Document.id)
+            select(Document)
+            .join(Library, Library.id == Document.library_id)
+            .where(Library.user_id == user_id)
+            .order_by(Document.id)
         )
         return list(result)
 

@@ -21,10 +21,19 @@ from app.modules.library.application.library_service import LibraryNotFound
 class FakeDocumentRepository:
     """In-memory stand-in for the document repository port."""
 
-    def __init__(self, document: Document, chunks: list[Chunk], stored_dim: int = 4) -> None:
+    def __init__(
+        self,
+        document: Document,
+        chunks: list[Chunk],
+        stored_dim: int = 4,
+        documents: list[Document] | None = None,
+        owner_id: int = 1,
+    ) -> None:
         self.document = document
         self.chunks = chunks
         self.stored_dim = stored_dim
+        self.documents = documents if documents is not None else [document]
+        self.owner_id = owner_id
         self.saved: list[Chunk] = []
         self.replaced: list[Chunk] | None = None
         self.commits = 0
@@ -35,10 +44,22 @@ class FakeDocumentRepository:
         return document
 
     async def get(self, document_id: int) -> Document | None:
-        return self.document if document_id == self.document.id else None
+        return next((doc for doc in self.documents if doc.id == document_id), None)
 
-    async def list_by_library(self, library_id: int) -> list[Document]:
-        return [self.document] if self.document.library_id == library_id else []
+    async def list_by_library(
+        self, library_id: int, *, limit: int | None = None, offset: int = 0
+    ) -> list[Document]:
+        owned = [doc for doc in self.documents if doc.library_id == library_id]
+        if offset:
+            owned = owned[offset:]
+        if limit is not None:
+            owned = owned[:limit]
+        return owned
+
+    async def list_by_user(self, user_id: int) -> list[Document]:
+        if user_id != self.owner_id:
+            return []
+        return list(self.documents)
 
     async def delete(self, document: Document) -> None:
         self.document = None  # type: ignore[assignment]
@@ -49,6 +70,7 @@ class FakeDocumentRepository:
     async def save_chunks(self, chunks: list[Chunk]) -> None:
         self.saved = list(chunks)
         self.chunks = list(chunks)
+        self.commits += 1
 
     async def replace_chunks(self, document: Document, chunks: list[Chunk]) -> None:
         self.document = document
@@ -320,3 +342,112 @@ class TestUploadValidation:
                 user_id=1, filename="empty.md", raw=b" \n\t ", library_id=1
             )
         assert repository.commits == 0
+
+
+def _build_two_documents() -> tuple[DocumentService, FakeDocumentRepository, list[Chunk]]:
+    first = Document(id=1, library_id=1, title="First", content="alpha", status="ready")
+    second = Document(id=2, library_id=1, title="Second", content="beta", status="ready")
+    chunks = [
+        Chunk(
+            id=1,
+            document_id=1,
+            library_id=1,
+            ordinal=0,
+            content="alpha",
+            embedding=[1.0, 0.0, 0.0, 0.0],
+        ),
+        Chunk(
+            id=2,
+            document_id=2,
+            library_id=1,
+            ordinal=0,
+            content="beta",
+            embedding=[0.0, 1.0, 0.0, 0.0],
+        ),
+    ]
+    repository = FakeDocumentRepository(first, chunks, stored_dim=4, documents=[first, second])
+    return DocumentService(repository, FakeLibraries()), repository, chunks  # type: ignore[arg-type]
+
+
+async def test_reindex_all_reports_documents_and_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, _ = _build_two_documents()
+    new_vectors = [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return new_vectors[: len(texts)]
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+
+    result = await service.reindex_all(user_id=1)
+
+    assert result.reindexed_documents == 2
+    assert result.reindexed_chunks == 2
+    assert [chunk.embedding for chunk in repository.saved] == new_vectors
+    assert repository.commits == 1
+
+
+async def test_reindex_all_is_atomic_when_a_later_batch_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, repository, chunks = _build_two_documents()
+    calls: list[list[str]] = []
+
+    async def flaky_embed_texts(texts: list[str]) -> list[list[float]]:
+        calls.append(list(texts))
+        if len(calls) == 2:
+            raise EmbeddingError("embedding request failed")
+        return [[0.0, 0.0, 1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(document_service, "REINDEX_EMBED_BATCH_SIZE", 1)
+    monkeypatch.setattr(document_service, "embed_texts", flaky_embed_texts)
+
+    with pytest.raises(DocumentEmbedFailed, match="embedding request failed"):
+        await service.reindex_all(user_id=1)
+
+    assert calls == [["alpha"], ["beta"]]
+    assert repository.saved == []
+    assert repository.commits == 0
+    assert [chunk.embedding for chunk in chunks] == [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    ]
+
+
+async def test_reindex_all_skips_documents_without_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, chunks = _build_two_documents()
+    chunks.pop()  # the second document now has no chunks
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return [[0.0, 0.0, 1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+
+    result = await service.reindex_all(user_id=1)
+
+    assert result.reindexed_documents == 1
+    assert result.reindexed_chunks == 1
+    assert [chunk.id for chunk in repository.saved] == [1]
+
+
+async def test_reindex_all_hides_foreign_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, _ = _build_two_documents()
+
+    async def fail_embed(texts: list[str]) -> list[list[float]]:
+        raise AssertionError("embedding must not run for an unowned library")
+
+    monkeypatch.setattr(document_service, "embed_texts", fail_embed)
+
+    with pytest.raises(DocumentNotFound):
+        await service.reindex_all(user_id=2, library_id=1)
+    assert repository.saved == []
+
+
+async def test_list_chunks_returns_ordered_previews_without_vectors() -> None:
+    service, _, _ = _build()
+    previews = await service.list_chunks(user_id=1, item_id=1)
+    assert [preview.model_dump() for preview in previews] == [
+        {"chunk_index": 0, "char_count": 11, "content": "Cats sleep."},
+        {"chunk_index": 1, "char_count": 9, "content": "Sunbeams."},
+    ]
+    with pytest.raises(DocumentNotFound):
+        await service.list_chunks(user_id=2, item_id=1)

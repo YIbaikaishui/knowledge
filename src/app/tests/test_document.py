@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import settings
 from app.infrastructure.chunking import split_text
+from app.infrastructure.embeddings import EmbeddingError
 from app.modules.document.api.router import router
 from app.modules.document.application import document_service
 from app.modules.document.domain.model import Chunk
@@ -525,3 +526,306 @@ async def test_patch_requires_owner_and_existing_document(client: AsyncClient) -
 
     detail = await client.get(f"/documents/{document_id}", headers=alice)
     assert detail.json()["title"] == "Alice"
+
+
+async def _chunks_of(
+    db_engine: AsyncEngine, document_id: int
+) -> list[tuple[int, str, list[float]]]:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        chunks = await session.scalars(
+            select(Chunk).where(Chunk.document_id == document_id).order_by(Chunk.ordinal, Chunk.id)
+        )
+        return [(chunk.ordinal, chunk.content, list(chunk.embedding)) for chunk in chunks]
+
+
+async def test_list_document_chunks_returns_ordered_previews_without_embeddings(
+    client: AsyncClient,
+) -> None:
+    headers = await auth_headers(client)
+    content = "The quick brown fox jumps over the lazy dog. " * 30
+    created = await client.post(
+        "/documents", json={"title": "Long", "content": content}, headers=headers
+    )
+    assert created.status_code == 201
+    document_id = created.json()["id"]
+    expected = split_text(content, settings.chunk_size, settings.chunk_overlap)
+    assert len(expected) > 1
+
+    response = await client.get(f"/documents/{document_id}/chunks", headers=headers)
+    assert response.status_code == 200
+    chunks = response.json()
+    assert [item["chunk_index"] for item in chunks] == list(range(len(expected)))
+    assert [item["content"] for item in chunks] == expected
+    assert [item["char_count"] for item in chunks] == [len(part) for part in expected]
+    for item in chunks:
+        assert set(item) == {"chunk_index", "char_count", "content"}
+
+
+async def test_list_document_chunks_hides_other_users_missing_and_anonymous(
+    client: AsyncClient,
+) -> None:
+    alice = await auth_headers(client, "alice@example.com")
+    created = await client.post(
+        "/documents", json={"title": "Private", "content": "Alice-only notes."}, headers=alice
+    )
+    document_id = created.json()["id"]
+
+    bob = await auth_headers(client, "bob@example.com")
+    assert (await client.get(f"/documents/{document_id}/chunks", headers=bob)).status_code == 404
+    assert (await client.get("/documents/999999/chunks", headers=alice)).status_code == 404
+    assert (await client.get(f"/documents/{document_id}/chunks")).status_code == 401
+
+
+async def test_batch_reindex_recomputes_current_library_then_all_libraries(
+    client: AsyncClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = await auth_headers(client)
+    cats = await client.post(
+        "/documents", json={"title": "Cats", "content": "Cats sleep in sunbeams."}, headers=headers
+    )
+    rice = await client.post(
+        "/documents",
+        json={"title": "Rice", "content": "Rice cooking instructions."},
+        headers=headers,
+    )
+    cats_id = cats.json()["id"]
+    rice_id = rice.json()["id"]
+    other_library = await client.post("/libraries", json={"name": "Other"}, headers=headers)
+    other_library_id = other_library.json()["id"]
+    quotes = await client.post(
+        "/documents",
+        json={
+            "title": "Quotes",
+            "content": "Feline companions purr softly.",
+            "library_id": other_library_id,
+        },
+        headers=headers,
+    )
+    quotes_id = quotes.json()["id"]
+
+    cats_before = await _chunk_embeddings(db_engine, cats_id)
+    quotes_before = await _chunk_embeddings(db_engine, quotes_id)
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return [_topic_vector(text) for text in texts]
+
+    async def fake_embed_query(text: str) -> list[float]:
+        return _topic_vector(text)
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+    monkeypatch.setattr(query_service, "embed_query", fake_embed_query)
+
+    scoped = await client.post(
+        "/documents/reindex", params={"library_id": other_library_id}, headers=headers
+    )
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json() == {"reindexed_documents": 1, "reindexed_chunks": 1}
+    assert await _chunk_embeddings(db_engine, quotes_id) == [
+        _topic_vector("Feline companions purr softly.")
+    ]
+    assert await _chunk_embeddings(db_engine, quotes_id) != quotes_before
+    assert await _chunk_embeddings(db_engine, cats_id) == cats_before
+
+    everything = await client.post("/documents/reindex", headers=headers)
+    assert everything.status_code == 200, everything.text
+    assert everything.json() == {"reindexed_documents": 3, "reindexed_chunks": 3}
+    assert await _chunk_embeddings(db_engine, cats_id) == [_topic_vector("Cats sleep in sunbeams.")]
+    assert await _chunk_embeddings(db_engine, rice_id) == [
+        _topic_vector("Rice cooking instructions.")
+    ]
+
+    hits = await client.post(
+        "/queries", json={"q": "feline companion", "top_k": 2}, headers=headers
+    )
+    assert hits.status_code == 200
+    items = hits.json()["items"]
+    assert items
+    assert items[0]["document_id"] in {cats_id, quotes_id}
+    assert items[0]["content"] in {"Cats sleep in sunbeams.", "Feline companions purr softly."}
+
+
+async def test_batch_reindex_dimension_mismatch_returns_409_and_keeps_old_vectors(
+    client: AsyncClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = await auth_headers(client)
+    cats = await client.post(
+        "/documents", json={"title": "Cats", "content": "Cats sleep in sunbeams."}, headers=headers
+    )
+    rice = await client.post(
+        "/documents",
+        json={"title": "Rice", "content": "Rice cooking instructions."},
+        headers=headers,
+    )
+    cats_id = cats.json()["id"]
+    rice_id = rice.json()["id"]
+    cats_before = await _chunk_embeddings(db_engine, cats_id)
+    rice_before = await _chunk_embeddings(db_engine, rice_id)
+
+    # The stored column is vector(1536); make the hash provider emit 8-dim vectors instead.
+    monkeypatch.setattr(settings, "embedding_dimension", 8)
+
+    response = await client.post("/documents/reindex", headers=headers)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "dimension" in detail.lower()
+    assert "rebuild" in detail.lower()
+
+    assert await _chunk_embeddings(db_engine, cats_id) == cats_before
+    assert await _chunk_embeddings(db_engine, rice_id) == rice_before
+
+
+async def test_batch_reindex_provider_failure_returns_502_and_keeps_old_vectors(
+    client: AsyncClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents", json={"title": "Cats", "content": "Cats sleep in sunbeams."}, headers=headers
+    )
+    document_id = created.json()["id"]
+    before = await _chunk_embeddings(db_engine, document_id)
+
+    async def failing_embed_texts(texts: list[str]) -> list[list[float]]:
+        raise EmbeddingError("embedding request failed")
+
+    monkeypatch.setattr(document_service, "embed_texts", failing_embed_texts)
+
+    response = await client.post("/documents/reindex", headers=headers)
+    assert response.status_code == 502
+    assert "embedding request failed" in response.json()["detail"]
+    assert await _chunk_embeddings(db_engine, document_id) == before
+
+
+async def test_batch_reindex_is_limited_to_owner_libraries(
+    client: AsyncClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice = await auth_headers(client, "alice@example.com")
+    created = await client.post(
+        "/documents", json={"title": "Private", "content": "Alice-only notes."}, headers=alice
+    )
+    document_id = created.json()["id"]
+    alice_library = (await client.get("/libraries", headers=alice)).json()[0]["id"]
+    before = await _chunk_embeddings(db_engine, document_id)
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return [_topic_vector(text) for text in texts]
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+
+    bob = await auth_headers(client, "bob@example.com")
+    bob_all = await client.post("/documents/reindex", headers=bob)
+    assert bob_all.status_code == 200
+    assert bob_all.json() == {"reindexed_documents": 0, "reindexed_chunks": 0}
+    bob_foreign = await client.post(
+        "/documents/reindex", params={"library_id": alice_library}, headers=bob
+    )
+    assert bob_foreign.status_code == 404
+    missing = await client.post("/documents/reindex", params={"library_id": 999999}, headers=alice)
+    assert missing.status_code == 404
+    anonymous = await client.post("/documents/reindex")
+    assert anonymous.status_code == 401
+
+    empty_library = await client.post("/libraries", json={"name": "Empty"}, headers=alice)
+    empty = await client.post(
+        "/documents/reindex", params={"library_id": empty_library.json()["id"]}, headers=alice
+    )
+    assert empty.status_code == 200
+    assert empty.json() == {"reindexed_documents": 0, "reindexed_chunks": 0}
+    assert await _chunk_embeddings(db_engine, document_id) == before
+
+
+async def test_list_documents_supports_limit_and_offset(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    for index in range(5):
+        created = await client.post(
+            "/documents",
+            json={"title": f"Doc {index}", "content": f"Body {index}"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+
+    everything = await client.get("/documents", headers=headers)
+    assert everything.status_code == 200
+    assert [item["title"] for item in everything.json()] == [f"Doc {index}" for index in range(5)]
+
+    first_page = await client.get("/documents", params={"limit": 2}, headers=headers)
+    assert first_page.status_code == 200
+    first_items = first_page.json()
+    assert [item["title"] for item in first_items] == ["Doc 0", "Doc 1"]
+    assert set(first_items[0]) == {
+        "id",
+        "library_id",
+        "title",
+        "content",
+        "status",
+        "error",
+        "created_at",
+    }
+
+    window = await client.get("/documents", params={"limit": 2, "offset": 2}, headers=headers)
+    assert [item["title"] for item in window.json()] == ["Doc 2", "Doc 3"]
+
+    tail = await client.get("/documents", params={"offset": 4}, headers=headers)
+    assert [item["title"] for item in tail.json()] == ["Doc 4"]
+
+    beyond = await client.get("/documents", params={"limit": 2, "offset": 10}, headers=headers)
+    assert beyond.status_code == 200
+    assert beyond.json() == []
+
+
+async def test_list_documents_pagination_stays_inside_library(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    for index in range(3):
+        await client.post(
+            "/documents",
+            json={"title": f"Default {index}", "content": f"Body {index}"},
+            headers=headers,
+        )
+    other = await client.post("/libraries", json={"name": "Other"}, headers=headers)
+    other_id = other.json()["id"]
+    for index in range(2):
+        await client.post(
+            "/documents",
+            json={
+                "title": f"Other {index}",
+                "content": f"Other body {index}",
+                "library_id": other_id,
+            },
+            headers=headers,
+        )
+
+    response = await client.get(
+        "/documents", params={"library_id": other_id, "limit": 1, "offset": 1}, headers=headers
+    )
+    assert response.status_code == 200
+    assert [item["title"] for item in response.json()] == ["Other 1"]
+
+
+async def test_list_documents_default_limit_is_100(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert document_service.DEFAULT_LIST_LIMIT == 100
+    headers = await auth_headers(client)
+    for index in range(3):
+        await client.post(
+            "/documents",
+            json={"title": f"Doc {index}", "content": f"Body {index}"},
+            headers=headers,
+        )
+
+    # Lower the default cap to check that omitting `limit` applies it; an explicit limit wins.
+    monkeypatch.setattr(document_service, "DEFAULT_LIST_LIMIT", 2)
+    default_page = await client.get("/documents", headers=headers)
+    assert [item["title"] for item in default_page.json()] == ["Doc 0", "Doc 1"]
+    explicit = await client.get("/documents", params={"limit": 3}, headers=headers)
+    assert len(explicit.json()) == 3
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": -1}, {"limit": 501}, {"offset": -1}, {"limit": "abc"}],
+)
+async def test_list_documents_rejects_invalid_pagination(client: AsyncClient, params: dict) -> None:
+    headers = await auth_headers(client)
+    response = await client.get("/documents", params=params, headers=headers)
+    assert response.status_code == 422

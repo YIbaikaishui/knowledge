@@ -30,10 +30,13 @@ app.include_router(query_router)
 
 
 @app.get("/health")
-def health() -> dict[str, str | int]:
+def health() -> dict[str, str | int | bool | None]:
+    llm_configured = settings.llm_configured
     return {
         "status": "ok",
         "embedding_provider": settings.embedding_provider,
         "embedding_model": settings.embedding_model,
         "embedding_dimension": settings.embedding_dimension,
+        "llm_configured": llm_configured,
+        "llm_model": (settings.llm_model.strip() or None) if llm_configured else None,
     }

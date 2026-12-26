@@ -9,7 +9,12 @@ from app.infrastructure.embeddings import (
     EmbeddingError,
     embed_texts,
 )
-from app.modules.document.application.schemas import DocumentCreate, DocumentUpdate
+from app.modules.document.application.schemas import (
+    ChunkPreview,
+    DocumentCreate,
+    DocumentUpdate,
+    ReindexResult,
+)
 from app.modules.document.domain.model import Chunk, Document
 from app.modules.document.domain.repository import DocumentRepository
 from app.modules.library.application.library_service import LibraryNotFound, LibraryService
@@ -18,6 +23,9 @@ from app.modules.library.domain.repository import LibraryRepository
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 ALLOWED_UPLOAD_EXTENSIONS = frozenset({".txt", ".md", ".markdown", ".json", ".csv"})
+DEFAULT_LIST_LIMIT = 100
+# Keep each provider request bounded when a batch reindex spans many chunks.
+REINDEX_EMBED_BATCH_SIZE = 128
 
 
 class DocumentError(Exception):
@@ -207,9 +215,62 @@ class DocumentService:
         await self._documents.save_chunks(chunks)
         return document
 
-    async def list(self, user_id: int, library_id: int | None = None) -> list[Document]:
+    async def reindex_all(self, user_id: int, library_id: int | None = None) -> ReindexResult:
+        """Recompute chunk embeddings for one owned library, or every library the user owns.
+
+        All vectors are produced before anything is written, so a provider or dimension
+        failure leaves every stored embedding untouched.
+        """
+        if library_id is not None:
+            library = await self._owned_library(user_id, library_id)
+            documents = await self._documents.list_by_library(library.id)
+        else:
+            documents = await self._documents.list_by_user(user_id)
+        chunks: list[Chunk] = []
+        document_count = 0
+        for document in documents:
+            document_chunks = await self._documents.list_chunks(document.id)
+            if not document_chunks:
+                continue
+            document_count += 1
+            chunks.extend(document_chunks)
+        if not chunks:
+            return ReindexResult(reindexed_documents=0, reindexed_chunks=0)
+        vectors: list[list[float]] = []
+        for start in range(0, len(chunks), REINDEX_EMBED_BATCH_SIZE):
+            batch = [chunk.content for chunk in chunks[start : start + REINDEX_EMBED_BATCH_SIZE]]
+            vectors.extend(await self._embed(batch))
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            chunk.embedding = vector
+        await self._documents.save_chunks(chunks)
+        return ReindexResult(reindexed_documents=document_count, reindexed_chunks=len(chunks))
+
+    async def list_chunks(self, user_id: int, item_id: int) -> list[ChunkPreview]:
+        """Chunk texts of one owned document, ordered by ordinal, without embedding vectors."""
+        document = await self.get(user_id, item_id)
+        chunks = await self._documents.list_chunks(document.id)
+        return [
+            ChunkPreview(
+                chunk_index=chunk.ordinal,
+                char_count=len(chunk.content),
+                content=chunk.content,
+            )
+            for chunk in chunks
+        ]
+
+    async def list(
+        self,
+        user_id: int,
+        library_id: int | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Document]:
         library = await self._owned_library(user_id, library_id)
-        return await self._documents.list_by_library(library.id)
+        resolved_limit = DEFAULT_LIST_LIMIT if limit is None else limit
+        return await self._documents.list_by_library(
+            library.id, limit=resolved_limit, offset=offset
+        )
 
     async def get(self, user_id: int, item_id: int) -> Document:
         document = await self._documents.get(item_id)

@@ -22,8 +22,21 @@ class Settings(BaseSettings):
     embedding_dimension: int = 1536
     embedding_timeout_seconds: float = 30.0
 
+    # Optional OpenAI-compatible chat model for grounded answers. No key: retrieval-only mode.
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = 60.0
+
     chunk_size: int = 500
     chunk_overlap: int = 50
+
+    @property
+    def llm_configured(self) -> bool:
+        """True when a chat model endpoint is fully configured; never validated at startup."""
+        return bool(
+            self.llm_api_key.strip() and self.llm_model.strip() and self.llm_base_url.strip()
+        )
 
     def ensure_embedding_ready(self) -> None:
         """Fail fast when the embedding configuration cannot serve requests."""

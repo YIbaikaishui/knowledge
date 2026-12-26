@@ -19,9 +19,11 @@ from app.modules.document.application.document_service import (
     DocumentUnsupportedFile,
 )
 from app.modules.document.application.schemas import (
+    ChunkPreview,
     DocumentCreate,
     DocumentRead,
     DocumentUpdate,
+    ReindexResult,
 )
 from app.modules.document.domain.model import Document
 from app.modules.document.infrastructure.document_repository import SqlDocumentRepository
@@ -102,14 +104,37 @@ async def upload_document(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@router.post("/reindex", response_model=ReindexResult)
+async def reindex_all_documents(
+    session: SessionDep,
+    current_user: CurrentUser,
+    library_id: Annotated[
+        int | None, Query(description="Limit to one owned library; omit to reindex all libraries")
+    ] = None,
+) -> ReindexResult:
+    try:
+        return await _service(session).reindex_all(current_user.id, library_id)
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DocumentEmbedFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @router.get("", response_model=list[DocumentRead])
 async def list_documents(
     session: SessionDep,
     current_user: CurrentUser,
     library_id: Annotated[int | None, Query()] = None,
+    limit: Annotated[
+        int | None,
+        Query(ge=1, le=500, description="Page size; omit to use the default of 100"),
+    ] = None,
+    offset: Annotated[int, Query(ge=0, description="Number of documents to skip")] = 0,
 ) -> list[Document]:
     try:
-        return await _service(session).list(current_user.id, library_id)
+        return await _service(session).list(current_user.id, library_id, limit=limit, offset=offset)
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
 
@@ -120,6 +145,16 @@ async def get_document(
 ) -> Document:
     try:
         return await _service(session).get(current_user.id, document_id)
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+
+@router.get("/{document_id}/chunks", response_model=list[ChunkPreview])
+async def list_document_chunks(
+    document_id: int, session: SessionDep, current_user: CurrentUser
+) -> list[ChunkPreview]:
+    try:
+        return await _service(session).list_chunks(current_user.id, document_id)
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
