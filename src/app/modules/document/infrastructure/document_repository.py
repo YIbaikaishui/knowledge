@@ -1,9 +1,9 @@
 """SQLAlchemy adapter for the document repository port."""
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.document.domain.model import Document
+from app.modules.document.domain.model import Chunk, Document
 
 
 class SqlDocumentRepository:
@@ -30,3 +30,26 @@ class SqlDocumentRepository:
     async def delete(self, document: Document) -> None:
         await self._session.delete(document)
         await self._session.commit()
+
+    async def list_chunks(self, document_id: int) -> list[Chunk]:
+        result = await self._session.scalars(
+            select(Chunk).where(Chunk.document_id == document_id).order_by(Chunk.ordinal, Chunk.id)
+        )
+        return list(result)
+
+    async def save_chunks(self, chunks: list[Chunk]) -> None:
+        self._session.add_all(chunks)
+        await self._session.commit()
+
+    async def stored_embedding_dimension(self) -> int | None:
+        result = await self._session.execute(
+            text(
+                "SELECT atttypmod FROM pg_attribute "
+                "WHERE attrelid = 'chunks'::regclass AND attname = 'embedding' "
+                "AND NOT attisdropped"
+            )
+        )
+        dimension = result.scalar_one_or_none()
+        if dimension is None or int(dimension) <= 0:
+            return None
+        return int(dimension)

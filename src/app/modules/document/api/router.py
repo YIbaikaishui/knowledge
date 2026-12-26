@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database import SessionDep
 from app.modules.document.application.document_service import (
+    DocumentDimensionMismatch,
     DocumentEmbedFailed,
     DocumentEmpty,
     DocumentNotFound,
@@ -39,6 +40,8 @@ async def create_document(
         )
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except DocumentEmbedFailed as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -63,6 +66,24 @@ async def get_document(
         return await _service(session).get(current_user.id, document_id)
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+
+@router.post("/{document_id}/reindex", response_model=DocumentRead)
+async def reindex_document(
+    document_id: int, session: SessionDep, current_user: CurrentUser
+) -> Document:
+    try:
+        return await _service(session).reindex(current_user.id, document_id)
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    except DocumentEmpty:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Document has no chunks to reindex"
+        )
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DocumentEmbedFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

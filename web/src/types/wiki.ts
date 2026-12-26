@@ -44,3 +44,10 @@ export type QueryRequest = {
   library_id?: number | null
   top_k?: number
 }
+
+export type HealthRead = {
+  status: string
+  embedding_provider: string
+  embedding_model: string
+  embedding_dimension: number
+}

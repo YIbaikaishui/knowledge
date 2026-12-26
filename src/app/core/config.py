@@ -25,5 +25,13 @@ class Settings(BaseSettings):
     chunk_size: int = 500
     chunk_overlap: int = 50
 
+    def ensure_embedding_ready(self) -> None:
+        """Fail fast when the embedding configuration cannot serve requests."""
+        if self.embedding_provider == "openai" and not self.embedding_api_key.strip():
+            raise ValueError(
+                "EMBEDDING_API_KEY is required when EMBEDDING_PROVIDER=openai; "
+                "set EMBEDDING_API_KEY in .env or switch EMBEDDING_PROVIDER=hash (demo mode)."
+            )
+
 
 settings = Settings()

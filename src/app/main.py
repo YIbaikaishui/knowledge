@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.core.config import settings
 from app.infrastructure.database import engine, init_db
 from app.modules.auth.api.router import router as auth_router
 from app.modules.document.api.router import router as document_router
@@ -13,6 +14,7 @@ from app.modules.user.api.router import router as user_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    settings.ensure_embedding_ready()
     await init_db()
     yield
     await engine.dispose()
@@ -28,5 +30,10 @@ app.include_router(query_router)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> dict[str, str | int]:
+    return {
+        "status": "ok",
+        "embedding_provider": settings.embedding_provider,
+        "embedding_model": settings.embedding_model,
+        "embedding_dimension": settings.embedding_dimension,
+    }

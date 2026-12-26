@@ -1,19 +1,32 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import * as documentsApi from '@/api/documents'
+import * as healthApi from '@/api/health'
 import * as librariesApi from '@/api/libraries'
 import * as queriesApi from '@/api/queries'
 import { apiErrorMessage } from '@/lib/api-error'
-import type { DocumentRead, LibraryRead, QueryHit } from '@/types/wiki'
+import type { DocumentRead, HealthRead, LibraryRead, QueryHit } from '@/types/wiki'
 
 export function useWiki() {
   const libraries = ref<LibraryRead[]>([])
   const documents = ref<DocumentRead[]>([])
+  const health = ref<HealthRead | null>(null)
   const selectedLibraryId = ref<number | null>(null)
   const hits = ref<QueryHit[]>([])
   const queryText = ref('')
   const loading = ref(false)
   const searching = ref(false)
   const error = ref('')
+
+  const demoMode = computed(() => health.value?.embedding_provider === 'hash')
+
+  async function loadHealth() {
+    try {
+      const { data } = await healthApi.fetchHealth()
+      health.value = data
+    } catch {
+      health.value = null
+    }
+  }
 
   async function loadLibraries() {
     const { data } = await librariesApi.listLibraries()
@@ -36,6 +49,7 @@ export function useWiki() {
     loading.value = true
     error.value = ''
     try {
+      await loadHealth()
       await loadLibraries()
       await loadDocuments()
     } catch (err) {
@@ -98,6 +112,8 @@ export function useWiki() {
   return {
     libraries,
     documents,
+    health,
+    demoMode,
     selectedLibraryId,
     hits,
     queryText,

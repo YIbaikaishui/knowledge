@@ -21,6 +21,8 @@ type DocumentRow = DocumentRead & { chars: number }
 const {
   libraries,
   documents,
+  health,
+  demoMode,
   selectedLibraryId,
   hits,
   queryText,
@@ -156,6 +158,14 @@ function preview(content: string) {
       {{ actionError || error }}
     </p>
 
+    <p
+      v-if="demoMode"
+      class="shrink-0 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      role="status"
+    >
+      演示模式：仅原文命中，配置真实 embedding 后生效
+    </p>
+
     <ProTable
       v-model:selected="selected"
       :columns="columns"
@@ -271,6 +281,7 @@ function preview(content: string) {
       :hits="hits"
       :searching="searching"
       :library-name="currentLibrary?.name ?? '当前知识库'"
+      :health="health"
       @search="search"
     />
     <DocumentViewDialog v-model:open="viewOpen" :document="viewing" />

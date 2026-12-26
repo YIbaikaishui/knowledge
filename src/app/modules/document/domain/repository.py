@@ -2,7 +2,7 @@
 
 from typing import Protocol
 
-from app.modules.document.domain.model import Document
+from app.modules.document.domain.model import Chunk, Document
 
 
 class DocumentRepository(Protocol):
@@ -15,3 +15,11 @@ class DocumentRepository(Protocol):
     async def list_by_library(self, library_id: int) -> list[Document]: ...
 
     async def delete(self, document: Document) -> None: ...
+
+    async def list_chunks(self, document_id: int) -> list[Chunk]: ...
+
+    async def save_chunks(self, chunks: list[Chunk]) -> None: ...
+
+    async def stored_embedding_dimension(self) -> int | None:
+        """Dimension of the persisted ``chunks.embedding`` column, if declared."""
+        ...

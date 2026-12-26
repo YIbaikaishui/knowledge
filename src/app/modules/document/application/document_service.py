@@ -2,7 +2,11 @@
 
 from app.core.config import settings
 from app.infrastructure.chunking import split_text
-from app.infrastructure.embeddings import EmbeddingError, embed_texts
+from app.infrastructure.embeddings import (
+    EmbeddingDimensionMismatch,
+    EmbeddingError,
+    embed_texts,
+)
 from app.modules.document.application.schemas import DocumentCreate
 from app.modules.document.domain.model import Chunk, Document
 from app.modules.document.domain.repository import DocumentRepository
@@ -24,7 +28,11 @@ class DocumentEmpty(DocumentError):
 
 
 class DocumentEmbedFailed(DocumentError):
-    """Raised when embedding fails during ingest."""
+    """Raised when embedding fails during ingest or reindex."""
+
+
+class DocumentDimensionMismatch(DocumentError):
+    """Raised when embedding dimensions do not match the stored vector column."""
 
 
 class DocumentService:
@@ -50,6 +58,22 @@ class DocumentService:
         except LibraryNotFound as exc:
             raise DocumentNotFound() from exc
 
+    async def _embed(self, texts: list[str]) -> list[list[float]]:
+        try:
+            vectors = await embed_texts(texts)
+        except EmbeddingDimensionMismatch as exc:
+            raise DocumentDimensionMismatch(str(exc)) from exc
+        except EmbeddingError as exc:
+            raise DocumentEmbedFailed(str(exc)) from exc
+        stored = await self._documents.stored_embedding_dimension()
+        produced = len(vectors[0]) if vectors else 0
+        if stored is not None and produced != stored:
+            raise DocumentDimensionMismatch(
+                f"embedding dimension {produced} does not match stored vector({stored}); "
+                "rebuild the database schema and re-ingest documents"
+            )
+        return vectors
+
     async def create(self, user_id: int, data: DocumentCreate) -> Document:
         content = data.content.strip()
         if not content:
@@ -58,10 +82,7 @@ class DocumentService:
         parts = split_text(content, settings.chunk_size, settings.chunk_overlap)
         if not parts:
             raise DocumentEmpty()
-        try:
-            vectors = await embed_texts(parts)
-        except EmbeddingError as exc:
-            raise DocumentEmbedFailed(str(exc)) from exc
+        vectors = await self._embed(parts)
         document = Document(
             library_id=library.id,
             title=data.title.strip(),
@@ -78,6 +99,18 @@ class DocumentService:
             for index, (part, vector) in enumerate(zip(parts, vectors, strict=True))
         ]
         return await self._documents.add(document)
+
+    async def reindex(self, user_id: int, item_id: int) -> Document:
+        """Recompute chunk embeddings for one owned document with the current provider."""
+        document = await self.get(user_id, item_id)
+        chunks = await self._documents.list_chunks(document.id)
+        if not chunks:
+            raise DocumentEmpty()
+        vectors = await self._embed([chunk.content for chunk in chunks])
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            chunk.embedding = vector
+        await self._documents.save_chunks(chunks)
+        return document
 
     async def list(self, user_id: int, library_id: int | None = None) -> list[Document]:
         library = await self._owned_library(user_id, library_id)

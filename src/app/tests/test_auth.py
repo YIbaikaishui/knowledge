@@ -2,6 +2,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.config import settings
 from app.modules.auth.api.router import router
 
 REGISTER = {"email": "alice@example.com", "password": "supersecret123"}
@@ -20,7 +21,12 @@ async def test_db_available(db_engine: AsyncEngine) -> None:
 async def test_health(client: AsyncClient) -> None:
     response = await client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {
+        "status": "ok",
+        "embedding_provider": settings.embedding_provider,
+        "embedding_model": settings.embedding_model,
+        "embedding_dimension": settings.embedding_dimension,
+    }
 
 
 async def test_register_and_login_flow(client: AsyncClient) -> None:
