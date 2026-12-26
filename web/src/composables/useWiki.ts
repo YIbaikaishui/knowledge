@@ -12,6 +12,7 @@ import type {
   HealthRead,
   LibraryRead,
   QueryHit,
+  RetrievalMode,
 } from '@/types/wiki'
 
 export function useWiki() {
@@ -21,6 +22,8 @@ export function useWiki() {
   const selectedLibraryId = ref<number | null>(null)
   const hits = ref<QueryHit[]>([])
   const queryText = ref('')
+  /** Retrieval strategy sent with the next search/ask request (persists across dialog opens). */
+  const retrievalMode = ref<RetrievalMode>('hybrid')
   /** Trimmed query string that produced ``hits``; drives keyword highlighting. */
   const lastQuery = ref('')
   const askResult = ref<AskResult | null>(null)
@@ -246,6 +249,7 @@ export function useWiki() {
         q,
         library_id: selectedLibraryId.value,
         top_k: 8,
+        mode: retrievalMode.value,
       })
       hits.value = data.items
       lastQuery.value = q
@@ -268,6 +272,7 @@ export function useWiki() {
         q,
         library_id: selectedLibraryId.value,
         top_k: 5,
+        mode: retrievalMode.value,
       })
       askResult.value = data
       lastAskQuery.value = q
@@ -296,6 +301,7 @@ export function useWiki() {
     chunksLoading,
     chunksError,
     queryText,
+    retrievalMode,
     loading,
     searching,
     error,

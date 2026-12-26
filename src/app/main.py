@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.core.config import settings
 from app.infrastructure.database import engine, init_db
+from app.modules.api_key.api.router import router as api_key_router
 from app.modules.auth.api.router import router as auth_router
 from app.modules.document.api.router import router as document_router
 from app.modules.library.api.router import router as library_router
@@ -27,6 +28,7 @@ app.include_router(user_router)
 app.include_router(library_router)
 app.include_router(document_router)
 app.include_router(query_router)
+app.include_router(api_key_router)
 
 
 @app.get("/health")

@@ -45,7 +45,7 @@ const router = createRouter({
         {
           path: 'api-keys',
           name: 'api-keys',
-          component: () => import('@/views/placeholders/PlaceholderView.vue'),
+          component: () => import('@/views/api-keys/ApiKeysView.vue'),
           meta: { title: 'API Key' },
         },
         {

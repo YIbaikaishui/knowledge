@@ -30,9 +30,13 @@ async def test_retrieve_matching_chunk(client: AsyncClient) -> None:
         json={"title": "Other", "content": "Ordinary cooking instructions for rice."},
         headers=headers,
     )
-    response = await client.post("/queries", json={"q": unique, "top_k": 3}, headers=headers)
+    # Vector mode keeps ``score`` as cosine similarity; the default hybrid mode returns RRF.
+    response = await client.post(
+        "/queries", json={"q": unique, "top_k": 3, "mode": "vector"}, headers=headers
+    )
     assert response.status_code == 200
     body = response.json()
+    assert body["mode"] == "vector"
     assert body["items"]
     assert body["items"][0]["content"] == unique
     assert body["items"][0]["document_title"] == "Odd note"

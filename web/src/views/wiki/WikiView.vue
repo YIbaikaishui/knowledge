@@ -40,6 +40,7 @@ const {
   chunksLoading,
   chunksError,
   queryText,
+  retrievalMode,
   loading,
   searching,
   error,
@@ -614,6 +615,7 @@ function preview(content: string) {
     <QueryDialog
       v-model:open="queryOpen"
       v-model:query-text="queryText"
+      v-model:retrieval-mode="retrievalMode"
       :hits="hits"
       :searching="searching"
       :library-name="currentLibrary?.name ?? '当前知识库'"

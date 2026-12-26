@@ -1,9 +1,13 @@
 # Knowledge
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时按语义召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`。
+个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1 规范见 `docs/specs/`。
 
 ## 功能概览
 
+- **混合检索（Hybrid Search + RRF）**：`hybrid`（默认）、`vector`、`keyword` 三种检索模式。`hybrid` 同时走 pgvector 余弦语义召回与 PostgreSQL 关键词召回，按 RRF（k=60）融合名次；每条命中带 `matched_by`（`vector` / `keyword` / 两者）、`vector_rank`、`keyword_rank`、`rrf_score` 等可解释字段，前端展示「向量+关键词」来源标记。
+- **API Key**（`/api-keys`）：创建时展示一次完整 `kb_...` Key，服务端只保存 SHA-256 摘要与 8 位前缀；支持 `X-API-Key` 或 `Authorization: Bearer kb_...` 访问知识库、文档、检索接口，吊销后立即 401；页面展示前缀、创建时间、最后使用时间并可确认吊销。
+- **MCP Server**：`src/app/mcp_server.py` 用纯标准库 JSON-RPC 2.0 over stdio 实现 MCP 协议，通过 HTTP 代理后端 API，暴露 `list_libraries`、`search_knowledge`、`ask_knowledge`、`get_document_chunks` 四个工具，Claude Code / Codex 可直接挂载。
+- **架构文档**：路线图（对标 WeKnora / TencentDB-Agent-Memory，M1–M4）见 [`docs/specs/ROADMAP.md`](docs/specs/ROADMAP.md)，M1 接口契约与验收标准见 [`docs/specs/M1-hybrid-apikey-mcp.md`](docs/specs/M1-hybrid-apikey-mcp.md)。
 - **Wiki 知识库工作台**（`/wiki`）
   - 导入文档：粘贴文本，或拖拽/选择 `.txt` / `.md` / `.markdown` / `.json` / `.csv` 文件直传（UTF-8，≤ 2 MB，默认标题取文件名去扩展名）。
   - 知识库管理：新建、重命名、删除非默认知识库（删除带二次确认，会级联删除其中的文档与切片）；默认知识库受保护，不可重命名或删除。
@@ -37,7 +41,7 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 
 ## 接口一览
 
-除 `/health`、`/auth/register`、`/auth/login` 外均需要 `Authorization: Bearer <token>`。
+除 `/health`、`/auth/register`、`/auth/login` 外均需要认证：`Authorization: Bearer <JWT>`，或 API Key（`X-API-Key: kb_...` 或 `Authorization: Bearer kb_...`）。`/api-keys` 管理接口只接受 JWT，API Key 不能签发或吊销 Key。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -58,8 +62,11 @@ make dev                      # 同时启动 API (http://localhost:8000) 与 Web
 | PATCH | `/documents/{id}` | 编辑 `title` 和/或 `content`（见下文） |
 | POST | `/documents/{id}/reindex` | 按当前 embedding 模型重算该文档已有切片的向量 |
 | DELETE | `/documents/{id}` | 删除文档及其切片 |
-| POST | `/queries` | 语义检索 `{ q, library_id?, top_k? }`，返回带来源标题与分数的切片 |
-| POST | `/queries/ask` | 检索增强问答 `{ q, library_id?, top_k? }`，返回 `mode` / `answer` / `citations` / `hits` / `notice`（见「AI 问答」） |
+| POST | `/queries` | 检索 `{ q, library_id?, top_k?, mode? }`，`mode` 为 `hybrid`（默认）/ `vector` / `keyword`，返回 `{ library_id, mode, items }`（见「混合检索」） |
+| POST | `/queries/ask` | 检索增强问答 `{ q, library_id?, top_k?, mode? }`，返回 `mode` / `retrieval_mode` / `answer` / `citations` / `hits` / `notice`（见「AI 问答」） |
+| POST | `/api-keys` | 创建 API Key（仅 JWT），`{ name }` → 201，响应中的完整 `key` **只返回这一次** |
+| GET | `/api-keys` | 当前用户未吊销的 Key 列表（仅 JWT，脱敏：只有 `key_prefix`，不含 `key` / `key_hash`） |
+| DELETE | `/api-keys/{id}` | 吊销 API Key（仅 JWT；软吊销、幂等 204；不存在或非本人 404） |
 
 ### 文件上传导入
 
@@ -136,7 +143,7 @@ curl -X POST http://localhost:8000/documents/upload \
 
 ### AI 问答（RAG）
 
-`POST /queries/ask`，请求体与 `POST /queries` 相同：`{ "q": "...", "library_id"?: number, "top_k"?: number }`（`top_k` 默认 5，范围 1–50）。流程：先走向量检索取 top_k 个命中，再视配置决定是否调用 LLM。
+`POST /queries/ask`，请求体与 `POST /queries` 相同：`{ "q": "...", "library_id"?: number, "top_k"?: number, "mode"?: "hybrid" | "vector" | "keyword" }`（`top_k` 默认 5，范围 1–50，`mode` 默认 `hybrid`）。流程：先按 `mode` 检索取 top_k 个命中，再视配置决定是否调用 LLM。响应里的 `mode` 表示回答模式（`llm` / `retrieval_only`），`retrieval_mode` 回显本次使用的检索模式。
 
 | 场景 | `mode` | `answer` | `hits` | `citations` | HTTP |
 | --- | --- | --- | --- | --- | --- |
@@ -152,6 +159,7 @@ curl -X POST http://localhost:8000/documents/upload \
 {
   "library_id": 1,
   "mode": "llm",
+  "retrieval_mode": "hybrid",
   "answer": "猫喜欢在阳光下睡觉 [1]，而狗在夜里吠叫 [2]。",
   "citations": [
     { "ref": 1, "document_id": 10, "title": "Cats", "chunk_index": 0, "score": 0.93 },
@@ -175,6 +183,145 @@ curl -X POST http://localhost:8000/documents/upload \
 - **引用编号**：`citations[].ref` 从 1 开始，与回答中的 `[ref]` 及传给模型的片段编号一一对应；`chunk_index` 与分块预览的 `chunk_index` 相同（从 0 开始），前端据此直接打开对应文档的分块预览并定位高亮。
 - **降级提示**：`retrieval_only` 时 `notice` 给出清晰提示（未配置 LLM / 未检索到内容）；未配置 key 时仍会返回检索到的 `hits`，不会 500。
 - 前端检索弹窗的「AI 问答」Tab 在未配置 LLM 时展示纯检索模式提示与命中片段；配置后展示回答正文与可点击的引用来源卡片。
+
+### 混合检索（Hybrid Search + RRF）
+
+`POST /queries` 与 `POST /queries/ask` 都支持 `mode`：
+
+| mode | 召回方式 | `score` 含义 | 调用 embedding |
+| --- | --- | --- | --- |
+| `hybrid`（默认） | 向量路与关键词路各取候选池 `min(max(top_k * 4, 20), 100)` 条，按 RRF（k=60）融合后取 `top_k` | RRF 分 `Σ 1/(60 + rank)` | 是 |
+| `vector` | 仅 pgvector 余弦近邻（HNSW 索引） | 余弦相似度 | 是 |
+| `keyword` | 仅 PostgreSQL 关键词打分：英文整词/子串 + 中文整段/2-gram 子串，覆盖率 0.8 + 词频 0.2 | 关键词分 `[0, 1]` | 否 |
+
+每条命中（`items[]` / `hits[]`）除原有字段外还带可解释字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `rrf_score` | hybrid 下的 RRF 分（与 `score` 相等）；其它模式为 `null` |
+| `vector_rank` / `keyword_rank` | 在对应路径候选池中的 1 起名次；未被该路召回为 `null` |
+| `vector_score` / `keyword_score` | 两路各自的原始分 |
+| `matched_by` | 命中来源：`["vector","keyword"]` / `["vector"]` / `["keyword"]` |
+
+```bash
+curl -X POST http://localhost:8000/queries \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"q": "ERR_QUOTA_EXCEEDED", "top_k": 5, "mode": "hybrid"}'
+```
+
+```json
+{
+  "library_id": 1,
+  "mode": "hybrid",
+  "items": [
+    {
+      "chunk_id": 12,
+      "document_id": 4,
+      "document_title": "故障排查手册",
+      "ordinal": 0,
+      "content": "当配额用尽时网关返回 ERR_QUOTA_EXCEEDED，需要联系管理员提升配额。",
+      "score": 0.03278688524590164,
+      "rrf_score": 0.03278688524590164,
+      "vector_rank": 1,
+      "keyword_rank": 1,
+      "vector_score": 0.81,
+      "keyword_score": 0.82,
+      "matched_by": ["vector", "keyword"]
+    }
+  ]
+}
+```
+
+- 关键词路完全基于现有 PostgreSQL 的参数化 SQLAlchemy 表达式，不引入外部搜索引擎，也不需要 `pg_trgm` 扩展（本机 PG17 可创建 `pg_trgm 1.6`，留作规模化优化）；`keyword` 模式不调用 embedding，适合精确错误码、函数名、配置键与中文专有名词。
+- 默认模式为 `hybrid`，因此不传 `mode` 时 `score` 是 RRF 分（约 `0.016–0.033`）；需要余弦分请显式传 `mode: "vector"` 或读取 `vector_score`。
+- 前端检索弹窗提供「混合 / 语义 / 关键词」切换，命中卡片显示「向量+关键词」「向量」「关键词」来源标记，分数按模式显示为 `RRF 0.0328` / `余弦 0.812` / `关键词 0.960`，悬停可看两路名次与原始分。
+
+### API Key
+
+在控制台「组织与权限 → API Key」（`/api-keys`）创建：输入用途名后，弹窗会展示一次完整 Key（`kb_` + 43 位随机字符），关闭后只能看到前 8 位前缀。
+
+```bash
+# 创建（仅 JWT；响应中的 key 只返回这一次）
+curl -X POST http://localhost:8000/api-keys \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"name": "Claude Code"}'
+
+# 用 API Key 访问知识库 / 文档 / 检索（两种头任选其一）
+curl http://localhost:8000/libraries -H "X-API-Key: kb_your_api_key_here"
+curl -X POST http://localhost:8000/queries \
+  -H "Authorization: Bearer kb_your_api_key_here" -H "Content-Type: application/json" \
+  -d '{"q": "配额用尽", "mode": "hybrid"}'
+
+# 吊销（仅 JWT；吊销后下一次请求立即 401）
+curl -X DELETE http://localhost:8000/api-keys/<id> -H "Authorization: Bearer <jwt>"
+```
+
+- 服务端只保存 SHA-256 摘要（`key_hash`）与前 8 位 `key_prefix`，数据库与列表接口都不含明文 Key；`last_used_at` 在每次成功鉴权时更新。
+- 使用 API Key 的请求完全等价于 Key 所属用户：数据按该用户隔离，访问他人知识库 / 文档 / Key 一律 404。
+- API Key 管理接口（`/api-keys`）只接受 JWT，泄露的 Key 不能自助签发或吊销 Key。
+
+### MCP Server（Claude Code / Codex 挂载）
+
+`src/app/mcp_server.py` 是一个独立的 stdio MCP Server：换行分隔 JSON-RPC 2.0（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`），只用标准库实现协议，HTTP 调用复用已有依赖 `httpx`；它只代理后端 REST API，不直连数据库，因此可以指向任意可达的 `KNOWLEDGE_API_URL`。stdout 只输出协议消息，日志走 stderr。
+
+| 工具 | 参数 | 说明 |
+| --- | --- | --- |
+| `list_libraries` | 无 | 列出当前 Key 所属用户的知识库 |
+| `search_knowledge` | `query`、`library_id?`、`mode?`（`hybrid` 默认 / `vector` / `keyword`）、`top_k?`（1–50，默认 5） | 调用 `POST /queries`，返回命中切片与 `matched_by` / 名次 / RRF 分 |
+| `ask_knowledge` | 同上 | 调用 `POST /queries/ask`，返回回答、引用与命中；未配置 LLM 时降级为 `retrieval_only` |
+| `get_document_chunks` | `document_id` | 调用 `GET /documents/{id}/chunks`，返回分块预览 |
+
+MCP Server 的环境变量（在宿主配置里设置，不写入仓库）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `KNOWLEDGE_API_URL` | `http://localhost:8000` | 后端地址（FastAPI 根地址，不带 `/api`） |
+| `KNOWLEDGE_API_KEY` | 空 | 在 `/api-keys` 页面创建的 `kb_...` Key；为空时服务可启动、`tools/list` 正常，`tools/call` 返回 `isError` 并提示配置 |
+| `KNOWLEDGE_TIMEOUT_SECONDS` | `60` | HTTP 超时（秒） |
+
+**Claude Code** — 命令行添加（`/path/to/knowledge` 换成仓库所在目录，Key 换成自己创建的 Key）：
+
+```bash
+claude mcp add knowledge \
+  -e KNOWLEDGE_API_URL=http://localhost:8000 \
+  -e KNOWLEDGE_API_KEY=kb_your_api_key_here \
+  -- uv run --directory /path/to/knowledge python src/app/mcp_server.py
+```
+
+或在项目根目录放置 `.mcp.json`（注意不要把真实 Key 提交到版本库）：
+
+```json
+{
+  "mcpServers": {
+    "knowledge": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/knowledge", "python", "src/app/mcp_server.py"],
+      "env": {
+        "KNOWLEDGE_API_URL": "http://localhost:8000",
+        "KNOWLEDGE_API_KEY": "kb_your_api_key_here"
+      }
+    }
+  }
+}
+```
+
+**Codex** — 写入 `~/.codex/config.toml`：
+
+```toml
+[mcp_servers.knowledge]
+command = "uv"
+args = ["run", "--directory", "/path/to/knowledge", "python", "src/app/mcp_server.py"]
+env = { KNOWLEDGE_API_URL = "http://localhost:8000", KNOWLEDGE_API_KEY = "kb_your_api_key_here" }
+```
+
+或使用 CLI：`codex mcp add knowledge --env KNOWLEDGE_API_URL=http://localhost:8000 --env KNOWLEDGE_API_KEY=kb_your_api_key_here -- uv run --directory /path/to/knowledge python src/app/mcp_server.py`。
+
+手动验证协议（无需宿主）：
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  | KNOWLEDGE_API_URL=http://localhost:8000 KNOWLEDGE_API_KEY=kb_your_api_key_here uv run python src/app/mcp_server.py
+```
 
 ### 用户与权限
 

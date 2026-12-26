@@ -5,6 +5,12 @@ from app.infrastructure.embeddings import EmbeddingError, embed_query
 from app.infrastructure.llm import AnswerSource, LLMError, generate_answer
 from app.modules.library.application.library_service import LibraryNotFound, LibraryService
 from app.modules.library.domain.repository import LibraryRepository
+from app.modules.query.application.fusion import (
+    build_keyword_hits,
+    build_vector_hits,
+    fuse_hybrid_hits,
+    rrf_candidate_k,
+)
 from app.modules.query.application.schemas import (
     AskCitation,
     AskRequest,
@@ -12,6 +18,7 @@ from app.modules.query.application.schemas import (
     QueryHit,
     QueryRequest,
     QueryResult,
+    RetrievalMode,
 )
 from app.modules.query.domain.repository import ChunkRepository
 
@@ -51,7 +58,12 @@ class QueryService:
         return cls(chunk_repository, LibraryService(library_repository))
 
     async def _retrieve(
-        self, user_id: int, q: str, library_id: int | None, top_k: int
+        self,
+        user_id: int,
+        q: str,
+        library_id: int | None,
+        top_k: int,
+        mode: RetrievalMode,
     ) -> tuple[int, list[QueryHit]]:
         try:
             if library_id is None:
@@ -60,35 +72,39 @@ class QueryService:
                 library = await self._libraries.get_owned(user_id, library_id)
         except LibraryNotFound as exc:
             raise QueryLibraryNotFound() from exc
+        if mode == "keyword":
+            # Lexical path needs no embedding call at all.
+            rows = await self._chunks.keyword_search(library.id, q, top_k)
+            return library.id, build_keyword_hits(rows)
         try:
             vector = await embed_query(q)
         except EmbeddingError as exc:
             raise QueryEmbedFailed(str(exc)) from exc
-        rows = await self._chunks.search(library.id, vector, top_k)
-        hits = [
-            QueryHit(
-                chunk_id=chunk_id,
-                document_id=document_id,
-                document_title=document_title,
-                ordinal=ordinal,
-                content=content,
-                score=score,
-            )
-            for chunk_id, document_id, document_title, ordinal, content, score in rows
-        ]
-        return library.id, hits
+        if mode == "vector":
+            rows = await self._chunks.search(library.id, vector, top_k)
+            return library.id, build_vector_hits(rows)
+        # Hybrid: both paths recall a deeper candidate pool, then RRF fuses the ranks.
+        candidate_k = rrf_candidate_k(top_k)
+        vector_rows = await self._chunks.search(library.id, vector, candidate_k)
+        keyword_rows = await self._chunks.keyword_search(library.id, q, candidate_k)
+        return library.id, fuse_hybrid_hits(vector_rows, keyword_rows, top_k)
 
     async def search(self, user_id: int, data: QueryRequest) -> QueryResult:
-        library_id, hits = await self._retrieve(user_id, data.q, data.library_id, data.top_k)
-        return QueryResult(library_id=library_id, items=hits)
+        library_id, hits = await self._retrieve(
+            user_id, data.q, data.library_id, data.top_k, data.mode
+        )
+        return QueryResult(library_id=library_id, mode=data.mode, items=hits)
 
     async def ask(self, user_id: int, data: AskRequest) -> AskResult:
         """Retrieve top-k hits first; answer from them only when an LLM is configured."""
-        library_id, hits = await self._retrieve(user_id, data.q, data.library_id, data.top_k)
+        library_id, hits = await self._retrieve(
+            user_id, data.q, data.library_id, data.top_k, data.mode
+        )
         if not hits:
             return AskResult(
                 library_id=library_id,
                 mode="retrieval_only",
+                retrieval_mode=data.mode,
                 answer=None,
                 citations=[],
                 hits=[],
@@ -98,6 +114,7 @@ class QueryService:
             return AskResult(
                 library_id=library_id,
                 mode="retrieval_only",
+                retrieval_mode=data.mode,
                 answer=None,
                 citations=[],
                 hits=hits,
@@ -129,6 +146,7 @@ class QueryService:
         return AskResult(
             library_id=library_id,
             mode="llm",
+            retrieval_mode=data.mode,
             answer=answer,
             citations=citations,
             hits=hits,

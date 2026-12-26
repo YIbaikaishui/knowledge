@@ -12,10 +12,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import QueryHitList from '@/components/wiki/QueryHitList.vue'
-import type { AskCitation, AskResult, HealthRead, QueryHit } from '@/types/wiki'
+import type { AskCitation, AskResult, HealthRead, QueryHit, RetrievalMode } from '@/types/wiki'
 
 const open = defineModel<boolean>('open', { default: false })
 const queryText = defineModel<string>('queryText', { default: '' })
+/** Retrieval strategy shared with the wiki page so it survives closing the dialog. */
+const retrievalMode = defineModel<RetrievalMode>('retrievalMode', { default: 'hybrid' })
 
 const props = defineProps<{
   hits: QueryHit[]
@@ -39,6 +41,16 @@ const emit = defineEmits<{
 
 /** 'retrieval' = ranked chunks only; 'ask' = optional LLM answer grounded in those chunks. */
 const mode = ref<string>('retrieval')
+
+const retrievalModes: { value: RetrievalMode; label: string; hint: string }[] = [
+  { value: 'hybrid', label: '混合', hint: '向量 + 关键词，RRF 融合排序' },
+  { value: 'vector', label: '语义', hint: '仅 pgvector 余弦语义召回' },
+  { value: 'keyword', label: '关键词', hint: '精确词 / 子串匹配，不调用 embedding' },
+]
+
+const retrievalHint = computed(
+  () => retrievalModes.find((option) => option.value === retrievalMode.value)?.hint ?? '',
+)
 
 const trimmedQuery = computed(() => queryText.value.trim())
 const busy = computed(() => props.searching || props.asking)
@@ -105,6 +117,33 @@ function formatScore(score: number) {
           <TabsTrigger value="retrieval">片段检索</TabsTrigger>
           <TabsTrigger value="ask">AI 问答</TabsTrigger>
         </TabsList>
+        <div class="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+          <span id="retrieval-mode-label" class="text-muted-foreground">检索模式</span>
+          <div
+            class="bg-muted inline-flex rounded-md p-0.5"
+            role="radiogroup"
+            aria-labelledby="retrieval-mode-label"
+          >
+            <button
+              v-for="option in retrievalModes"
+              :key="option.value"
+              type="button"
+              role="radio"
+              :aria-checked="retrievalMode === option.value"
+              :title="option.hint"
+              :class="[
+                'cursor-pointer rounded px-2.5 py-1 transition-colors',
+                retrievalMode === option.value
+                  ? 'bg-background text-foreground font-medium shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              ]"
+              @click="retrievalMode = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <span class="text-muted-foreground">{{ retrievalHint }}</span>
+        </div>
         <form class="flex shrink-0 gap-2" @submit.prevent="submit">
           <Input
             v-model="queryText"

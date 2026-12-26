@@ -101,7 +101,6 @@ export const navEntries: NavEntry[] = [
         path: '/api-keys',
         title: 'API Key',
         icon: 'api-keys',
-        placeholder: true,
       },
     ],
   },

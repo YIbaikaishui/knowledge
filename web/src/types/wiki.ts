@@ -35,17 +35,34 @@ export type IngestPayload =
   | { kind: 'text'; title: string; content: string }
   | { kind: 'file'; title: string; file: File }
 
+/** Retrieval strategy: hybrid (vector + keyword, RRF fused), vector-only, or keyword-only. */
+export type RetrievalMode = 'hybrid' | 'vector' | 'keyword'
+
+/** Which retrieval path(s) recalled a hit. */
+export type MatchSource = 'vector' | 'keyword'
+
 export type QueryHit = {
   chunk_id: number
   document_id: number
   document_title: string
   ordinal: number
   content: string
+  /** Final ranking score: cosine (vector), keyword score, or RRF score (hybrid). */
   score: number
+  /** RRF score in hybrid mode (equals `score` there); null for single-path modes. */
+  rrf_score: number | null
+  /** 1-based rank in the vector candidate list; null when not recalled by it. */
+  vector_rank: number | null
+  /** 1-based rank in the keyword candidate list; null when not recalled by it. */
+  keyword_rank: number | null
+  vector_score: number | null
+  keyword_score: number | null
+  matched_by: MatchSource[]
 }
 
 export type QueryResult = {
   library_id: number
+  mode: RetrievalMode
   items: QueryHit[]
 }
 
@@ -53,6 +70,7 @@ export type QueryRequest = {
   q: string
   library_id?: number | null
   top_k?: number
+  mode?: RetrievalMode
 }
 
 /** One chunk of a document without its embedding vector (chunk_index is 0-based). */
@@ -78,7 +96,10 @@ export type AskCitation = {
 
 export type AskResult = {
   library_id: number
+  /** Answer mode: `llm` when an answer was generated, otherwise retrieval-only. */
   mode: 'llm' | 'retrieval_only'
+  /** Retrieval strategy that produced `hits` (echoes the request's `mode`). */
+  retrieval_mode: RetrievalMode
   answer: string | null
   citations: AskCitation[]
   hits: QueryHit[]
@@ -89,6 +110,7 @@ export type AskRequest = {
   q: string
   library_id?: number | null
   top_k?: number
+  mode?: RetrievalMode
 }
 
 export type HealthRead = {

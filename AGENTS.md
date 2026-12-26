@@ -82,8 +82,11 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | GET | `/documents/{id}/chunks` | Bearer — chunk previews `[{chunk_index, char_count, content}]`, no embeddings |
 | GET/PATCH/DELETE | `/documents/{id}` | Bearer; PATCH edits `title`/`content`, content changes re-chunk + re-embed |
 | POST | `/documents/{id}/reindex` | Bearer |
-| POST | `/queries` | Bearer → ranked **Chunks** |
-| POST | `/queries/ask` | Bearer → retrieved hits + optional LLM answer & citations; degrades to `retrieval_only` without `LLM_API_KEY`, 502 on LLM failure |
+| POST | `/queries` | Bearer or API key → ranked **Chunks**; `{q, library_id?, top_k?, mode?}` with `mode` = `hybrid` (default) / `vector` / `keyword`; hits carry `matched_by`, ranks, `rrf_score` |
+| POST | `/queries/ask` | Bearer or API key → retrieved hits + optional LLM answer & citations; same `mode`; response `retrieval_mode` echoes it; degrades to `retrieval_only` without `LLM_API_KEY`, 502 on LLM failure |
+| POST | `/api-keys` | **JWT only** → 201, returns plaintext `kb_...` key exactly once (only SHA-256 digest + 8-char prefix are stored) |
+| GET | `/api-keys` | **JWT only** → masked keys (`key_prefix`, `last_used_at`, `created_at`; no `key`/`key_hash`) |
+| DELETE | `/api-keys/{id}` | **JWT only** → soft revoke (204, idempotent; foreign/missing → 404); revoked keys fail with 401 on the next request |
 
 ### Module structure (vertical slices)
 
@@ -92,14 +95,17 @@ The backend uses a **vertical-slice / layered hybrid** under `src/app/`: shared 
 - Top-level shared:
   - `core/` — cross-cutting, framework-agnostic config (`config.py`) and security (`security.py`). `app.core.config.settings` is the only settings object.
   - `infrastructure/` — low-level cross-domain adapters: `database.py` (`Base`, `engine`, `async_session`, `get_session`, `SessionDep`, `prepare_schema`, `init_db`), `vector.py` (pgvector `EmbeddingVector`), `embeddings.py` (hash/openai providers), `chunking.py` (`split_text`).
-- `modules/` — one folder per business domain (`auth`, `user`, `library`, `document`, `query`). Each module internally follows layered / ports-adapters:
+- `modules/` — one folder per business domain (`auth`, `user`, `library`, `document`, `query`, `api_key`). Each module internally follows layered / ports-adapters:
   - `domain/` — entity `model.py` + repository `repository.py` `Protocol`. **No I/O or framework imports** (except SQLAlchemy `Base` for models). `__tablename__` = plural of the feature; `document/domain/model.py` also owns `Chunk`.
   - `application/` — use cases + DTOs: `schemas.py` (`XBase`/`XCreate`/`XUpdate`/`XRead` with `from_attributes` on `XRead`) and `*_service.py`. Services raise domain exceptions (`UserError` subclasses, etc.); **do not raise HTTP errors here**. Services take repository ports via constructor (e.g. `DocumentService.from_repositories(...)`).
   - `infrastructure/` — `Sql*Repository` implementations of that module's port(s).
   - `api/` — FastAPI only: `router.py` (`prefix="/<plural>"`) maps domain exceptions to `HTTPException` and wires `SessionDep`/repo → service. `user/api/deps.py` defines shared `CurrentUser` (JWT via `get_session`); other modules import it from there.
 - `main.py` — builds the `app`; routers are mounted **explicitly** via `include_router` (no auto-registry).
 
-Cross-module wiring today: `auth` → `user` (service/schemas/`CurrentUser`); `document` and `query` → `library` (service/repo).
+Cross-module wiring today: `auth` → `user` (service/schemas/`CurrentUser`); `document` and `query` → `library` (service/repo); `user/api/deps.py` → `api_key` (resolves `X-API-Key` / `Bearer kb_...` to the key's owner). `CurrentUser` accepts a JWT or an API key; `CurrentJwtUser` (JWT only) guards `/api-keys/*`.
+
+- `src/app/mcp_server.py` — standalone stdio MCP server (stdlib JSON-RPC 2.0 + `httpx`) that proxies the HTTP API using `KNOWLEDGE_API_URL` + `KNOWLEDGE_API_KEY`; exposes `list_libraries`, `search_knowledge`, `ask_knowledge`, `get_document_chunks`. It imports nothing from `app.*`, so `uv run python src/app/mcp_server.py` works directly. Tests: `src/app/tests/test_mcp_server.py` (offline, `httpx.MockTransport` + subprocess pipe).
+- `docs/specs/` — SDD docs: `ROADMAP.md` (M1–M4 roadmap) and `M1-hybrid-apikey-mcp.md` (contracts, scoring, RRF, acceptance criteria).
 
 This project was previously a flat `fastgen-cli` `app/modules/` layout with an auto-maintained registry. That registry is **gone** — do not reintroduce module-style auto-mounting or hand-edit any registry. `fastgen` tooling is still a local editable dependency but is no longer the canonical way to add backend features; follow the vertical-slice structure above instead.
 
@@ -115,6 +121,7 @@ Retrieval needs no LLM. Product language is in `CONTEXT.md` (**Library** / **Doc
 - PostgreSQL + pgvector is required (`make db`). Embeddings live in a `vector` column; retrieval uses cosine distance (`<=>`). `create_all` plus `CREATE EXTENSION vector` and an HNSW index run in `init_db()`.
 - Do not add a `chunk`, `embedding`, or `rag` domain feature (they are infrastructure/application concerns only). `POST /queries/ask` (LLM grounded answering) lives in `modules/query` and is a mode of **Query**: `app/infrastructure/llm.py` talks to an OpenAI-compatible `/chat/completions` endpoint (`LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`, optional, never validated at startup). No key → `mode="retrieval_only"` with `answer=null`; LLM failure → 502. `POST /queries` stays retrieval-only.
 - `GET /documents` is paginated (`limit` default 100, `offset` 0) but still returns a plain list; `POST /documents/reindex` computes every new vector before a single commit so dimension/provider failures never corrupt stored embeddings.
+- Hybrid retrieval: `app/modules/query/domain/keyword.py` (tokenizer + scoring constants), `app/modules/query/infrastructure/chunk_repository.py` (`search` = pgvector cosine, `keyword_search` = parameterised SQLAlchemy expression; no `pg_trgm` dependency, no SQL string concatenation), `app/modules/query/application/fusion.py` (RRF `k=60`, pure functions). Default `mode` is `hybrid`; `keyword` never calls the embedding provider.
 
 ### Tests
 
