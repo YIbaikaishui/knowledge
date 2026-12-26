@@ -1,5 +1,7 @@
 """Document application service (ingest + retrieval)."""
 
+from pathlib import PurePosixPath
+
 from app.core.config import settings
 from app.infrastructure.chunking import split_text
 from app.infrastructure.embeddings import (
@@ -7,12 +9,15 @@ from app.infrastructure.embeddings import (
     EmbeddingError,
     embed_texts,
 )
-from app.modules.document.application.schemas import DocumentCreate
+from app.modules.document.application.schemas import DocumentCreate, DocumentUpdate
 from app.modules.document.domain.model import Chunk, Document
 from app.modules.document.domain.repository import DocumentRepository
 from app.modules.library.application.library_service import LibraryNotFound, LibraryService
 from app.modules.library.domain.model import Library
 from app.modules.library.domain.repository import LibraryRepository
+
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+ALLOWED_UPLOAD_EXTENSIONS = frozenset({".txt", ".md", ".markdown", ".json", ".csv"})
 
 
 class DocumentError(Exception):
@@ -33,6 +38,27 @@ class DocumentEmbedFailed(DocumentError):
 
 class DocumentDimensionMismatch(DocumentError):
     """Raised when embedding dimensions do not match the stored vector column."""
+
+
+class DocumentUnsupportedFile(DocumentError):
+    """Raised when an uploaded file has a missing or unsupported extension."""
+
+
+class DocumentTooLarge(DocumentError):
+    """Raised when an uploaded file exceeds ``MAX_UPLOAD_BYTES``."""
+
+
+class DocumentInvalidText(DocumentError):
+    """Raised when an uploaded file is binary or not decodable as UTF-8."""
+
+
+class DocumentTitleTooLong(DocumentError):
+    """Raised when an explicit upload title exceeds the column width."""
+
+
+def _upload_basename(filename: str | None) -> str:
+    """Strip any directory part (POSIX or Windows separators) from a client filename."""
+    return (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
 
 
 class DocumentService:
@@ -99,6 +125,75 @@ class DocumentService:
             for index, (part, vector) in enumerate(zip(parts, vectors, strict=True))
         ]
         return await self._documents.add(document)
+
+    async def create_from_upload(
+        self,
+        user_id: int,
+        *,
+        filename: str | None,
+        raw: bytes,
+        title: str | None = None,
+        library_id: int | None = None,
+    ) -> Document:
+        """Ingest a UTF-8 plain-text upload. The title defaults to the filename stem."""
+        base = _upload_basename(filename)
+        path = PurePosixPath(base)
+        if not base or path.suffix.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
+            allowed = ", ".join(sorted(ALLOWED_UPLOAD_EXTENSIONS))
+            raise DocumentUnsupportedFile(f"Unsupported file type; allowed extensions: {allowed}")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+            raise DocumentTooLarge(f"File exceeds the {limit_mb} MB upload limit")
+        if b"\x00" in raw:
+            raise DocumentInvalidText("File looks like binary data; upload plain UTF-8 text")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise DocumentInvalidText("File is not valid UTF-8 text") from exc
+        if not text.strip():
+            raise DocumentEmpty()
+        chosen_title = (title or "").strip() or (path.stem.strip() or base)
+        if len(chosen_title) > 500:
+            raise DocumentTitleTooLong("Title must be at most 500 characters")
+        return await self.create(
+            user_id,
+            DocumentCreate(title=chosen_title, content=text, library_id=library_id),
+        )
+
+    async def update(self, user_id: int, item_id: int, data: DocumentUpdate) -> Document:
+        """Edit title and/or content. A content change re-chunks and re-embeds the document."""
+        document = await self.get(user_id, item_id)
+        new_chunks: list[Chunk] | None = None
+        new_content: str | None = None
+        if data.content is not None:
+            new_content = data.content.strip()
+            if not new_content:
+                raise DocumentEmpty()
+            parts = split_text(new_content, settings.chunk_size, settings.chunk_overlap)
+            if not parts:
+                raise DocumentEmpty()
+            vectors = await self._embed(parts)
+            new_chunks = [
+                Chunk(
+                    document_id=document.id,
+                    library_id=document.library_id,
+                    ordinal=index,
+                    content=part,
+                    embedding=vector,
+                )
+                for index, (part, vector) in enumerate(zip(parts, vectors, strict=True))
+            ]
+        if data.title is not None:
+            document.title = data.title.strip()
+        if new_content is not None:
+            document.content = new_content
+        document.status = "ready"
+        document.error = None
+        if new_chunks is not None:
+            await self._documents.replace_chunks(document, new_chunks)
+        else:
+            await self._documents.add(document)
+        return document
 
     async def reindex(self, user_id: int, item_id: int) -> Document:
         """Recompute chunk embeddings for one owned document with the current provider."""

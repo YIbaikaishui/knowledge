@@ -2,18 +2,27 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database import SessionDep
 from app.modules.document.application.document_service import (
+    MAX_UPLOAD_BYTES,
     DocumentDimensionMismatch,
     DocumentEmbedFailed,
     DocumentEmpty,
+    DocumentInvalidText,
     DocumentNotFound,
     DocumentService,
+    DocumentTitleTooLong,
+    DocumentTooLarge,
+    DocumentUnsupportedFile,
 )
-from app.modules.document.application.schemas import DocumentCreate, DocumentRead
+from app.modules.document.application.schemas import (
+    DocumentCreate,
+    DocumentRead,
+    DocumentUpdate,
+)
 from app.modules.document.domain.model import Document
 from app.modules.document.infrastructure.document_repository import SqlDocumentRepository
 from app.modules.library.infrastructure.library_repository import SqlLibraryRepository
@@ -46,6 +55,53 @@ async def create_document(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+@router.post("/upload", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    session: SessionDep,
+    current_user: CurrentUser,
+    file: Annotated[
+        UploadFile,
+        File(description="UTF-8 text file (.txt, .md, .markdown, .json, .csv), up to 2 MB"),
+    ],
+    title: Annotated[str | None, Form(description="Optional title; defaults to the file stem")] = (
+        None
+    ),
+    library_id: Annotated[int | None, Form(description="Omit to use the default library")] = None,
+) -> Document:
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    try:
+        return await _service(session).create_from_upload(
+            current_user.id,
+            filename=file.filename,
+            raw=raw,
+            title=title,
+            library_id=library_id,
+        )
+    except DocumentUnsupportedFile as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+        ) from exc
+    except DocumentTooLarge as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
+    except DocumentInvalidText as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except DocumentTitleTooLong as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except DocumentEmpty:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="File has no text content"
+        )
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found")
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DocumentEmbedFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @router.get("", response_model=list[DocumentRead])
 async def list_documents(
     session: SessionDep,
@@ -66,6 +122,24 @@ async def get_document(
         return await _service(session).get(current_user.id, document_id)
     except DocumentNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+
+@router.patch("/{document_id}", response_model=DocumentRead)
+async def update_document(
+    document_id: int, data: DocumentUpdate, session: SessionDep, current_user: CurrentUser
+) -> Document:
+    try:
+        return await _service(session).update(current_user.id, document_id, data)
+    except DocumentNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    except DocumentEmpty:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Document content is empty"
+        )
+    except DocumentDimensionMismatch as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except DocumentEmbedFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @router.post("/{document_id}/reindex", response_model=DocumentRead)

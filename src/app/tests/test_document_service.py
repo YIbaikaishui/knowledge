@@ -13,6 +13,7 @@ from app.modules.document.application.document_service import (
     DocumentNotFound,
     DocumentService,
 )
+from app.modules.document.application.schemas import DocumentUpdate
 from app.modules.document.domain.model import Chunk, Document
 from app.modules.library.application.library_service import LibraryNotFound
 
@@ -25,8 +26,12 @@ class FakeDocumentRepository:
         self.chunks = chunks
         self.stored_dim = stored_dim
         self.saved: list[Chunk] = []
+        self.replaced: list[Chunk] | None = None
+        self.commits = 0
 
     async def add(self, document: Document) -> Document:
+        self.document = document
+        self.commits += 1
         return document
 
     async def get(self, document_id: int) -> Document | None:
@@ -44,6 +49,12 @@ class FakeDocumentRepository:
     async def save_chunks(self, chunks: list[Chunk]) -> None:
         self.saved = list(chunks)
         self.chunks = list(chunks)
+
+    async def replace_chunks(self, document: Document, chunks: list[Chunk]) -> None:
+        self.document = document
+        self.chunks = list(chunks)
+        self.replaced = list(chunks)
+        self.commits += 1
 
     async def stored_embedding_dimension(self) -> int | None:
         return self.stored_dim
@@ -158,3 +169,154 @@ async def test_reindex_without_chunks_raises_empty(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(DocumentEmpty):
         await service.reindex(user_id=1, item_id=1)
+
+
+async def test_update_title_only_does_not_reembed(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, document = _build()
+    original_chunks = list(repository.chunks)
+
+    async def fail_embed(texts: list[str]) -> list[list[float]]:
+        raise AssertionError("embedding must not run when only the title changes")
+
+    monkeypatch.setattr(document_service, "embed_texts", fail_embed)
+
+    result = await service.update(user_id=1, item_id=1, data=DocumentUpdate(title="  New title  "))
+
+    assert result is document
+    assert document.title == "New title"
+    assert document.content == "Cats sleep. Sunbeams."
+    assert repository.replaced is None
+    assert repository.chunks == original_chunks
+    assert repository.commits == 1
+
+
+async def test_update_content_rechunks_and_reembeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, document = _build()
+    seen: list[list[str]] = []
+    new_vectors = [[0.0, 1.0, 0.0, 0.0]]
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        seen.append(list(texts))
+        return new_vectors
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+    data = DocumentUpdate(title="Dogs", content="  Dogs bark loudly.  ")
+
+    result = await service.update(user_id=1, item_id=1, data=data)
+
+    assert result is document
+    assert document.title == "Dogs"
+    assert document.content == "Dogs bark loudly."
+    assert seen == [["Dogs bark loudly."]]
+    assert repository.replaced is not None
+    assert len(repository.replaced) == 1
+    [chunk] = repository.replaced
+    assert chunk.document_id == 1
+    assert chunk.library_id == 1
+    assert chunk.ordinal == 0
+    assert chunk.content == "Dogs bark loudly."
+    assert chunk.embedding == [0.0, 1.0, 0.0, 0.0]
+    assert [c.content for c in repository.chunks] == ["Dogs bark loudly."]
+
+
+async def test_update_content_splits_long_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, document = _build()
+    monkeypatch.setattr(document_service.settings, "chunk_size", 4)
+    monkeypatch.setattr(document_service.settings, "chunk_overlap", 1)
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+
+    await service.update(user_id=1, item_id=1, data=DocumentUpdate(content="abcdefghij"))
+
+    assert document.content == "abcdefghij"
+    assert repository.replaced is not None
+    assert [chunk.content for chunk in repository.replaced] == ["abcd", "defg", "ghij"]
+    assert [chunk.ordinal for chunk in repository.replaced] == [0, 1, 2]
+
+
+async def test_update_blank_content_raises_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, document = _build()
+
+    async def fail_embed(texts: list[str]) -> list[list[float]]:
+        raise AssertionError("embedding must not run for blank content")
+
+    monkeypatch.setattr(document_service, "embed_texts", fail_embed)
+
+    with pytest.raises(DocumentEmpty):
+        await service.update(user_id=1, item_id=1, data=DocumentUpdate(content="   "))
+    assert document.content == "Cats sleep. Sunbeams."
+    assert repository.replaced is None
+
+
+async def test_update_dimension_mismatch_leaves_document_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, repository, document = _build(stored_dim=8)
+
+    async def fake_embed_texts(texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(document_service, "embed_texts", fake_embed_texts)
+    original_chunks = list(repository.chunks)
+
+    with pytest.raises(DocumentDimensionMismatch, match="stored vector\\(8\\)"):
+        await service.update(
+            user_id=1, item_id=1, data=DocumentUpdate(title="Changed", content="New body.")
+        )
+
+    assert document.title == "Cats"
+    assert document.content == "Cats sleep. Sunbeams."
+    assert repository.replaced is None
+    assert repository.chunks == original_chunks
+
+
+async def test_update_hides_documents_of_other_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, repository, _ = _build()
+
+    async def fail_embed(texts: list[str]) -> list[list[float]]:
+        raise AssertionError("embedding must not run for an unowned document")
+
+    monkeypatch.setattr(document_service, "embed_texts", fail_embed)
+
+    with pytest.raises(DocumentNotFound):
+        await service.update(user_id=2, item_id=1, data=DocumentUpdate(title="Mine now"))
+    assert repository.replaced is None
+    assert repository.commits == 0
+
+
+class TestUploadValidation:
+    """Offline checks for the upload guards that run before any database work."""
+
+    async def test_rejects_unsupported_extension(self) -> None:
+        service, repository, _ = _build()
+        with pytest.raises(document_service.DocumentUnsupportedFile, match="Unsupported file"):
+            await service.create_from_upload(
+                user_id=1, filename="report.pdf", raw=b"hello", library_id=1
+            )
+        assert repository.commits == 0
+
+    async def test_rejects_non_utf8_bytes(self) -> None:
+        service, repository, _ = _build()
+        with pytest.raises(document_service.DocumentInvalidText, match="UTF-8"):
+            await service.create_from_upload(
+                user_id=1, filename="notes.txt", raw=b"\xff\xfe\x00\x01", library_id=1
+            )
+        assert repository.commits == 0
+
+    async def test_rejects_oversized_file(self) -> None:
+        service, repository, _ = _build()
+        raw = b"a" * (document_service.MAX_UPLOAD_BYTES + 1)
+        with pytest.raises(document_service.DocumentTooLarge, match="2 MB"):
+            await service.create_from_upload(user_id=1, filename="big.txt", raw=raw, library_id=1)
+        assert repository.commits == 0
+
+    async def test_rejects_blank_file(self) -> None:
+        service, repository, _ = _build()
+        with pytest.raises(DocumentEmpty):
+            await service.create_from_upload(
+                user_id=1, filename="empty.md", raw=b" \n\t ", library_id=1
+            )
+        assert repository.commits == 0

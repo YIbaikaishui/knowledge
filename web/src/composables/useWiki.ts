@@ -4,7 +4,7 @@ import * as healthApi from '@/api/health'
 import * as librariesApi from '@/api/libraries'
 import * as queriesApi from '@/api/queries'
 import { apiErrorMessage } from '@/lib/api-error'
-import type { DocumentRead, HealthRead, LibraryRead, QueryHit } from '@/types/wiki'
+import type { DocumentRead, DocumentUpdate, HealthRead, LibraryRead, QueryHit } from '@/types/wiki'
 
 export function useWiki() {
   const libraries = ref<LibraryRead[]>([])
@@ -13,6 +13,8 @@ export function useWiki() {
   const selectedLibraryId = ref<number | null>(null)
   const hits = ref<QueryHit[]>([])
   const queryText = ref('')
+  /** Trimmed query string that produced ``hits``; drives keyword highlighting. */
+  const lastQuery = ref('')
   const loading = ref(false)
   const searching = ref(false)
   const error = ref('')
@@ -62,6 +64,7 @@ export function useWiki() {
   async function selectLibrary(id: number) {
     selectedLibraryId.value = id
     hits.value = []
+    lastQuery.value = ''
     await loadDocuments()
   }
 
@@ -69,6 +72,27 @@ export function useWiki() {
     const { data } = await librariesApi.createLibrary({ name })
     libraries.value.push(data)
     await selectLibrary(data.id)
+  }
+
+  async function renameLibrary(id: number, name: string) {
+    const { data } = await librariesApi.updateLibrary(id, { name })
+    const index = libraries.value.findIndex((item) => item.id === id)
+    if (index !== -1) {
+      libraries.value[index] = data
+    }
+    return data
+  }
+
+  async function removeLibrary(id: number) {
+    await librariesApi.deleteLibrary(id)
+    libraries.value = libraries.value.filter((item) => item.id !== id)
+    if (selectedLibraryId.value === id) {
+      hits.value = []
+      lastQuery.value = ''
+      const fallback = libraries.value.find((item) => item.is_default) ?? libraries.value[0]
+      selectedLibraryId.value = fallback ? fallback.id : null
+    }
+    await loadDocuments()
   }
 
   async function ingest(title: string, content: string) {
@@ -83,9 +107,53 @@ export function useWiki() {
     await loadDocuments()
   }
 
+  async function upload(title: string, file: File) {
+    if (selectedLibraryId.value === null) {
+      return
+    }
+    await documentsApi.uploadDocument(file, {
+      title: title.trim() || undefined,
+      libraryId: selectedLibraryId.value,
+    })
+    await loadDocuments()
+  }
+
+  async function fetchDocument(id: number) {
+    const { data } = await documentsApi.getDocument(id)
+    return data
+  }
+
+  async function updateDocument(id: number, payload: DocumentUpdate) {
+    const { data } = await documentsApi.updateDocument(id, payload)
+    const index = documents.value.findIndex((item) => item.id === id)
+    if (index !== -1) {
+      documents.value[index] = data
+    }
+    if (payload.content !== undefined) {
+      hits.value = []
+      lastQuery.value = ''
+    }
+    return data
+  }
+
+  async function reindexDocument(id: number) {
+    const { data } = await documentsApi.reindexDocument(id)
+    const index = documents.value.findIndex((item) => item.id === id)
+    if (index !== -1) {
+      documents.value[index] = data
+    }
+    hits.value = []
+    lastQuery.value = ''
+    return data
+  }
+
   async function removeDocument(id: number) {
     await documentsApi.deleteDocument(id)
     documents.value = documents.value.filter((item) => item.id !== id)
+    hits.value = hits.value.filter((hit) => hit.document_id !== id)
+    if (hits.value.length === 0) {
+      lastQuery.value = ''
+    }
   }
 
   async function search() {
@@ -102,6 +170,7 @@ export function useWiki() {
         top_k: 8,
       })
       hits.value = data.items
+      lastQuery.value = q
     } catch (err) {
       error.value = apiErrorMessage(err)
     } finally {
@@ -116,6 +185,7 @@ export function useWiki() {
     demoMode,
     selectedLibraryId,
     hits,
+    lastQuery,
     queryText,
     loading,
     searching,
@@ -123,7 +193,13 @@ export function useWiki() {
     load,
     selectLibrary,
     createLibrary,
+    renameLibrary,
+    removeLibrary,
     ingest,
+    upload,
+    fetchDocument,
+    updateDocument,
+    reindexDocument,
     removeDocument,
     search,
   }

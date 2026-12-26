@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { Eye, Plus, Search, Trash2, Upload } from '@lucide/vue'
+import { Eye, Pencil, Plus, RefreshCw, Search, Trash2, Upload } from '@lucide/vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ProSearchField, ProTable, type ProColumn } from '@/components/pro-table'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -14,7 +13,7 @@ import QueryDialog from '@/components/wiki/QueryDialog.vue'
 import { useWiki } from '@/composables/useWiki'
 import { apiErrorMessage } from '@/lib/api-error'
 import { formatDateTime, formatNumber } from '@/lib/format'
-import type { DocumentRead } from '@/types/wiki'
+import type { DocumentRead, DocumentUpdate, IngestPayload, LibraryRead } from '@/types/wiki'
 
 type DocumentRow = DocumentRead & { chars: number }
 
@@ -25,6 +24,7 @@ const {
   demoMode,
   selectedLibraryId,
   hits,
+  lastQuery,
   queryText,
   loading,
   searching,
@@ -32,30 +32,51 @@ const {
   load,
   selectLibrary,
   createLibrary,
+  renameLibrary,
+  removeLibrary,
   ingest,
+  upload,
+  fetchDocument,
+  updateDocument,
+  reindexDocument,
   removeDocument,
   search,
 } = useWiki()
 
 const columns: ProColumn[] = [
   { key: 'title', title: '文档标题', sortable: true, primary: true },
-  { key: 'status', title: '状态', width: '120px', align: 'center' },
   { key: 'chars', title: '字符数', width: '120px', align: 'right', sortable: true },
   { key: 'created_at', title: '创建时间', width: '190px', sortable: true, primary: true },
-  { key: 'actions', title: '操作', width: '150px', align: 'center', hideable: false },
+  { key: 'actions', title: '操作', width: '250px', align: 'center', hideable: false },
 ]
 
 /** Draft values live in the search form; `applied` is what the table filters on. */
-const draft = reactive({ libraryId: null as number | null, title: '', status: '' })
-const applied = reactive({ title: '', status: '' })
+const draft = reactive({ libraryId: null as number | null, title: '' })
+const applied = reactive({ title: '' })
 
 const selected = ref<(string | number)[]>([])
 const actionError = ref('')
+const actionNotice = ref('')
+
 const ingestOpen = ref(false)
+const ingestPending = ref(false)
+const ingestError = ref('')
+
 const queryOpen = ref(false)
-const libraryOpen = ref(false)
+
+const libraryDialogOpen = ref(false)
+const libraryDialogMode = ref<'create' | 'rename'>('create')
+const libraryDialogError = ref('')
+const libraryPending = ref(false)
+const pendingLibraryDelete = ref<LibraryRead | null>(null)
+const confirmLibraryOpen = ref(false)
+
 const viewing = ref<DocumentRead | null>(null)
 const viewOpen = ref(false)
+const documentSaving = ref(false)
+const documentSaveError = ref('')
+const reindexingId = ref<number | null>(null)
+
 const pendingDelete = ref<number[]>([])
 const confirmOpen = ref(false)
 
@@ -63,13 +84,16 @@ const currentLibrary = computed(() =>
   libraries.value.find((library) => library.id === selectedLibraryId.value),
 )
 
+/** Only non-default libraries can be renamed or deleted. */
+const canManageCurrentLibrary = computed(
+  () => Boolean(currentLibrary.value && !currentLibrary.value.is_default),
+)
+
 const rows = computed<DocumentRow[]>(() =>
   documents.value
     .filter((document) => {
       const keyword = applied.title.toLowerCase()
-      const titleMatches = !keyword || document.title.toLowerCase().includes(keyword)
-      const statusMatches = !applied.status || document.status === applied.status
-      return titleMatches && statusMatches
+      return !keyword || document.title.toLowerCase().includes(keyword)
     })
     .map((document) => ({ ...document, chars: document.content.length })),
 )
@@ -78,6 +102,26 @@ const confirmDescription = computed(() =>
   pendingDelete.value.length > 1
     ? `将删除 ${pendingDelete.value.length} 篇文档及其全部切片，此操作不可撤销。`
     : '将删除该文档及其全部切片，此操作不可撤销。',
+)
+
+const libraryDialogTitle = computed(() =>
+  libraryDialogMode.value === 'rename' ? '重命名知识库' : '新建知识库',
+)
+const libraryDialogDescription = computed(() =>
+  libraryDialogMode.value === 'rename'
+    ? '修改当前知识库的名称，不会影响其中的文档与切片。'
+    : '知识库是检索隔离的边界，文档只属于一个库。',
+)
+const libraryDialogSubmitText = computed(() =>
+  libraryDialogMode.value === 'rename' ? '保存' : '创建',
+)
+const libraryDialogInitialName = computed(() =>
+  libraryDialogMode.value === 'rename' ? (currentLibrary.value?.name ?? '') : '',
+)
+const libraryDeleteDescription = computed(() =>
+  pendingLibraryDelete.value
+    ? `将删除知识库「${pendingLibraryDelete.value.name}」及其全部文档与切片，此操作不可撤销。`
+    : '',
 )
 
 watch(selectedLibraryId, (id) => {
@@ -91,6 +135,7 @@ onMounted(() => {
 
 async function run(action: () => Promise<void>) {
   actionError.value = ''
+  actionNotice.value = ''
   try {
     await action()
   } catch (err) {
@@ -99,22 +144,116 @@ async function run(action: () => Promise<void>) {
 }
 
 async function onSearch() {
+  actionNotice.value = ''
   if (draft.libraryId !== null && draft.libraryId !== selectedLibraryId.value) {
     await run(() => selectLibrary(draft.libraryId as number))
   }
   applied.title = draft.title.trim()
-  applied.status = draft.status
 }
 
 async function onReset() {
   draft.title = ''
-  draft.status = ''
   applied.title = ''
-  applied.status = ''
   if (draft.libraryId !== selectedLibraryId.value && selectedLibraryId.value !== null) {
     draft.libraryId = selectedLibraryId.value
   }
   await run(load)
+}
+
+function openCreateLibrary() {
+  libraryDialogMode.value = 'create'
+  libraryDialogError.value = ''
+  libraryDialogOpen.value = true
+}
+
+function openRenameLibrary() {
+  if (!canManageCurrentLibrary.value) {
+    return
+  }
+  libraryDialogMode.value = 'rename'
+  libraryDialogError.value = ''
+  libraryDialogOpen.value = true
+}
+
+async function submitLibrary(name: string) {
+  libraryPending.value = true
+  libraryDialogError.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
+  try {
+    if (libraryDialogMode.value === 'rename' && currentLibrary.value) {
+      const target = currentLibrary.value
+      const updated = await renameLibrary(target.id, name)
+      actionNotice.value = `已将知识库「${target.name}」重命名为「${updated.name}」`
+    } else {
+      await createLibrary(name)
+      actionNotice.value = `已创建知识库「${name}」`
+    }
+    libraryDialogOpen.value = false
+  } catch (err) {
+    libraryDialogError.value = apiErrorMessage(err)
+  } finally {
+    libraryPending.value = false
+  }
+}
+
+function askDeleteLibrary() {
+  if (!canManageCurrentLibrary.value || !currentLibrary.value) {
+    return
+  }
+  pendingLibraryDelete.value = currentLibrary.value
+  confirmLibraryOpen.value = true
+}
+
+async function confirmLibraryDelete() {
+  const target = pendingLibraryDelete.value
+  confirmLibraryOpen.value = false
+  if (!target) {
+    return
+  }
+  await run(async () => {
+    await removeLibrary(target.id)
+    applied.title = ''
+    draft.title = ''
+    actionNotice.value = `已删除知识库「${target.name}」`
+  })
+  pendingLibraryDelete.value = null
+}
+
+function openIngest() {
+  ingestError.value = ''
+  ingestOpen.value = true
+}
+
+function ingestTitle(payload: IngestPayload) {
+  if (payload.title) {
+    return payload.title
+  }
+  return payload.kind === 'file'
+    ? payload.file.name.replace(/\.[^.]+$/, '') || payload.file.name
+    : payload.title
+}
+
+async function submitIngest(payload: IngestPayload) {
+  ingestPending.value = true
+  ingestError.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
+  try {
+    if (payload.kind === 'text') {
+      await ingest(payload.title, payload.content)
+    } else {
+      await upload(payload.title, payload.file)
+    }
+    applied.title = ''
+    draft.title = ''
+    ingestOpen.value = false
+    actionNotice.value = `已导入《${ingestTitle(payload)}》`
+  } catch (err) {
+    ingestError.value = apiErrorMessage(err)
+  } finally {
+    ingestPending.value = false
+  }
 }
 
 function askDelete(ids: number[]) {
@@ -133,6 +272,7 @@ async function confirmDelete() {
       await removeDocument(id)
     }
     selected.value = selected.value.filter((key) => !ids.includes(Number(key)))
+    actionNotice.value = `已删除 ${ids.length} 篇文档`
   })
   pendingDelete.value = []
 }
@@ -140,6 +280,61 @@ async function confirmDelete() {
 function openView(document: DocumentRead) {
   viewing.value = document
   viewOpen.value = true
+  documentSaveError.value = ''
+  void (async () => {
+    try {
+      const fresh = await fetchDocument(document.id)
+      if (viewing.value?.id === fresh.id) {
+        viewing.value = fresh
+      }
+    } catch {
+      // Keep showing the list snapshot if the detail refresh fails.
+    }
+  })()
+}
+
+async function saveDocument(payload: DocumentUpdate) {
+  const target = viewing.value
+  if (!target) {
+    return
+  }
+  documentSaving.value = true
+  documentSaveError.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
+  try {
+    const updated = await updateDocument(target.id, payload)
+    viewing.value = updated
+    viewOpen.value = false
+    actionNotice.value =
+      payload.content !== undefined
+        ? `已保存《${updated.title}》并重建切片向量`
+        : `已保存《${updated.title}》`
+  } catch (err) {
+    documentSaveError.value = apiErrorMessage(err)
+  } finally {
+    documentSaving.value = false
+  }
+}
+
+async function onReindex(document: DocumentRead) {
+  if (reindexingId.value !== null) {
+    return
+  }
+  reindexingId.value = document.id
+  actionError.value = ''
+  actionNotice.value = ''
+  try {
+    const updated = await reindexDocument(document.id)
+    if (viewing.value?.id === updated.id) {
+      viewing.value = updated
+    }
+    actionNotice.value = `已按当前模型重建《${updated.title}》的向量`
+  } catch (err) {
+    actionError.value = `重建向量失败：${apiErrorMessage(err)}`
+  } finally {
+    reindexingId.value = null
+  }
 }
 
 function preview(content: string) {
@@ -156,6 +351,22 @@ function preview(content: string) {
       role="alert"
     >
       {{ actionError || error }}
+    </p>
+
+    <p
+      v-if="actionNotice"
+      class="flex shrink-0 items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+      role="status"
+    >
+      <span>{{ actionNotice }}</span>
+      <button
+        type="button"
+        class="cursor-pointer text-xs opacity-70 transition-opacity hover:opacity-100"
+        aria-label="关闭提示"
+        @click="actionNotice = ''"
+      >
+        关闭
+      </button>
     </p>
 
     <p
@@ -190,17 +401,10 @@ function preview(content: string) {
         <ProSearchField label="文档标题" for="filter-title">
           <Input id="filter-title" v-model="draft.title" class="h-8" placeholder="请输入" />
         </ProSearchField>
-        <ProSearchField label="状态" for="filter-status">
-          <Select id="filter-status" v-model="draft.status">
-            <option value="">全部</option>
-            <option value="ready">就绪</option>
-            <option value="failed">失败</option>
-          </Select>
-        </ProSearchField>
       </template>
 
       <template #toolbar>
-        <Button size="sm" @click="ingestOpen = true">
+        <Button size="sm" @click="openIngest">
           <Upload class="size-3.5" />
           导入文档
         </Button>
@@ -208,9 +412,30 @@ function preview(content: string) {
           <Search class="size-3.5" />
           检索知识库
         </Button>
-        <Button size="sm" variant="outline" @click="libraryOpen = true">
+        <Button size="sm" variant="outline" @click="openCreateLibrary">
           <Plus class="size-3.5" />
           新建知识库
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="!canManageCurrentLibrary"
+          :title="canManageCurrentLibrary ? '重命名当前知识库' : '默认知识库不可重命名'"
+          @click="openRenameLibrary"
+        >
+          <Pencil class="size-3.5" />
+          重命名
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          class="text-destructive"
+          :disabled="!canManageCurrentLibrary"
+          :title="canManageCurrentLibrary ? '删除当前知识库' : '默认知识库不可删除'"
+          @click="askDeleteLibrary"
+        >
+          <Trash2 class="size-3.5" />
+          删除知识库
         </Button>
         <Button
           size="sm"
@@ -222,12 +447,6 @@ function preview(content: string) {
           <Trash2 class="size-3.5" />
           批量删除{{ selected.length ? `（${selected.length}）` : '' }}
         </Button>
-      </template>
-
-      <template #cell-status="{ row }">
-        <Badge :variant="row.status === 'ready' ? 'success' : 'destructive'">
-          {{ row.status === 'ready' ? '就绪' : '失败' }}
-        </Badge>
       </template>
 
       <template #cell-chars="{ row }">
@@ -243,10 +462,21 @@ function preview(content: string) {
           <button
             type="button"
             class="text-primary inline-flex cursor-pointer items-center gap-1 text-xs hover:underline"
+            title="查看与编辑文档"
             @click="openView(row)"
           >
             <Eye class="size-3.5" />
             查看
+          </button>
+          <button
+            type="button"
+            class="text-primary inline-flex cursor-pointer items-center gap-1 text-xs hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            title="按当前 embedding 模型重算该文档的切片向量"
+            :disabled="reindexingId !== null"
+            @click="onReindex(row)"
+          >
+            <RefreshCw :class="['size-3.5', reindexingId === row.id && 'animate-spin']" />
+            {{ reindexingId === row.id ? '重建中' : '重建向量' }}
           </button>
           <button
             type="button"
@@ -260,7 +490,6 @@ function preview(content: string) {
       </template>
 
       <template #expand="{ row }">
-        <p v-if="row.error" class="text-destructive mb-2 text-xs">入库失败：{{ row.error }}</p>
         <p class="text-muted-foreground text-xs leading-relaxed whitespace-pre-wrap">
           {{ preview(row.content) }}
         </p>
@@ -269,11 +498,19 @@ function preview(content: string) {
 
     <IngestDialog
       v-model:open="ingestOpen"
-      @submit="(payload) => run(() => ingest(payload.title, payload.content))"
+      :pending="ingestPending"
+      :error="ingestError"
+      @submit="submitIngest"
     />
     <LibraryCreateDialog
-      v-model:open="libraryOpen"
-      @submit="(name) => run(() => createLibrary(name))"
+      v-model:open="libraryDialogOpen"
+      :title="libraryDialogTitle"
+      :description="libraryDialogDescription"
+      :submit-text="libraryDialogSubmitText"
+      :initial-name="libraryDialogInitialName"
+      :pending="libraryPending"
+      :error="libraryDialogError"
+      @submit="submitLibrary"
     />
     <QueryDialog
       v-model:open="queryOpen"
@@ -282,15 +519,29 @@ function preview(content: string) {
       :searching="searching"
       :library-name="currentLibrary?.name ?? '当前知识库'"
       :health="health"
+      :matched-query="lastQuery"
       @search="search"
     />
-    <DocumentViewDialog v-model:open="viewOpen" :document="viewing" />
+    <DocumentViewDialog
+      v-model:open="viewOpen"
+      :document="viewing"
+      :saving="documentSaving"
+      :error="documentSaveError"
+      @save="saveDocument"
+    />
     <ConfirmDialog
       v-model:open="confirmOpen"
       title="确认删除"
       :description="confirmDescription"
       confirm-text="删除"
       @confirm="confirmDelete"
+    />
+    <ConfirmDialog
+      v-model:open="confirmLibraryOpen"
+      title="确认删除知识库"
+      :description="libraryDeleteDescription"
+      confirm-text="删除"
+      @confirm="confirmLibraryDelete"
     />
   </div>
 </template>

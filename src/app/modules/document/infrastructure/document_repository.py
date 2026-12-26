@@ -1,6 +1,6 @@
 """SQLAlchemy adapter for the document repository port."""
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.document.domain.model import Chunk, Document
@@ -40,6 +40,13 @@ class SqlDocumentRepository:
     async def save_chunks(self, chunks: list[Chunk]) -> None:
         self._session.add_all(chunks)
         await self._session.commit()
+
+    async def replace_chunks(self, document: Document, chunks: list[Chunk]) -> None:
+        self._session.add(document)
+        await self._session.execute(delete(Chunk).where(Chunk.document_id == document.id))
+        self._session.add_all(chunks)
+        await self._session.commit()
+        await self._session.refresh(document)
 
     async def stored_embedding_dimension(self) -> int | None:
         result = await self._session.execute(

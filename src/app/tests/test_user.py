@@ -6,12 +6,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import settings
 from app.modules.user.api.router import router
 
-REGISTER = {"email": "alice@example.com", "password": "supersecret123"}
+PASSWORD = "supersecret123"
+REGISTER = {"email": "alice@example.com", "password": PASSWORD}
 
 
-async def auth_headers(client: AsyncClient) -> dict[str, str]:
-    await client.post("/auth/register", json=REGISTER)
-    login = await client.post("/auth/login", json=REGISTER)
+async def register_user(client: AsyncClient, email: str) -> dict:
+    payload = {"email": email, "password": PASSWORD}
+    response = await client.post("/auth/register", json=payload)
+    assert response.status_code == 201
+    return response.json()
+
+
+async def auth_headers(client: AsyncClient, email: str = "alice@example.com") -> dict[str, str]:
+    await client.post("/auth/register", json={"email": email, "password": PASSWORD})
+    login = await client.post("/auth/login", json={"email": email, "password": PASSWORD})
     token = login.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
 
@@ -42,30 +50,40 @@ async def test_create_user_requires_auth(client: AsyncClient) -> None:
     assert response.status_code == 401
 
 
-async def test_create_and_get_user(client: AsyncClient) -> None:
+async def test_create_user_endpoint_is_disabled(client: AsyncClient) -> None:
     headers = await auth_headers(client)
-    response = await client.post(
-        "/users", json={"email": "bob@example.com", "password": "supersecret123"}, headers=headers
-    )
-    assert response.status_code == 201
-    body = response.json()
-    assert body["email"] == "bob@example.com"
-    assert body["is_active"] is True
+    response = await client.post("/users", json=REGISTER, headers=headers)
+    assert response.status_code == 403
+    assert "/auth/register" in response.json()["detail"]
 
-    fetched = await client.get(f"/users/{body['id']}", headers=headers)
+
+async def test_get_own_user(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    me = await client.get("/auth/me", headers=headers)
+    assert me.status_code == 200
+    own_id = me.json()["id"]
+
+    fetched = await client.get(f"/users/{own_id}", headers=headers)
     assert fetched.status_code == 200
-    assert fetched.json()["email"] == "bob@example.com"
+    assert fetched.json()["email"] == "alice@example.com"
 
 
-async def test_duplicate_email_conflict(client: AsyncClient) -> None:
+async def test_list_returns_only_current_user(client: AsyncClient) -> None:
     headers = await auth_headers(client)
-    await client.post(
-        "/users", json={"email": "carol@example.com", "password": "supersecret123"}, headers=headers
-    )
-    response = await client.post(
-        "/users", json={"email": "carol@example.com", "password": "supersecret123"}, headers=headers
-    )
-    assert response.status_code == 409
+    await register_user(client, "bob@example.com")
+
+    response = await client.get("/users", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert [user["email"] for user in body] == ["alice@example.com"]
+
+
+async def test_duplicate_registration_conflict(client: AsyncClient) -> None:
+    payload = {"email": "carol@example.com", "password": PASSWORD}
+    first = await client.post("/auth/register", json=payload)
+    assert first.status_code == 201
+    second = await client.post("/auth/register", json=payload)
+    assert second.status_code == 409
 
 
 async def test_get_missing_user_404(client: AsyncClient) -> None:
@@ -74,28 +92,56 @@ async def test_get_missing_user_404(client: AsyncClient) -> None:
     assert response.status_code == 404
 
 
-async def test_update_and_delete_user(client: AsyncClient) -> None:
+async def test_update_and_delete_own_account(client: AsyncClient) -> None:
     headers = await auth_headers(client)
-    created = await client.post(
-        "/users", json={"email": "dave@example.com", "password": "supersecret123"}, headers=headers
-    )
-    user_id = created.json()["id"]
+    me = await client.get("/auth/me", headers=headers)
+    own_id = me.json()["id"]
 
-    updated = await client.patch(f"/users/{user_id}", json={"is_active": False}, headers=headers)
+    updated = await client.patch(
+        f"/users/{own_id}",
+        json={"is_active": False, "email": "alice2@example.com"},
+        headers=headers,
+    )
     assert updated.status_code == 200
     assert updated.json()["is_active"] is False
+    assert updated.json()["email"] == "alice2@example.com"
 
-    deleted = await client.delete(f"/users/{user_id}", headers=headers)
+    deleted = await client.delete(f"/users/{own_id}", headers=headers)
     assert deleted.status_code == 204
 
-    gone = await client.get(f"/users/{user_id}", headers=headers)
-    assert gone.status_code == 404
+    # The token now points at a deleted account, so the caller is no longer authenticated.
+    gone = await client.get(f"/users/{own_id}", headers=headers)
+    assert gone.status_code == 401
+
+
+async def test_cross_user_get_patch_delete_forbidden(client: AsyncClient) -> None:
+    alice = await auth_headers(client, "alice@example.com")
+    bob = await register_user(client, "bob@example.com")
+    bob_id = bob["id"]
+    bob_headers = await auth_headers(client, "bob@example.com")
+
+    fetched = await client.get(f"/users/{bob_id}", headers=alice)
+    assert fetched.status_code == 403
+
+    patched = await client.patch(
+        f"/users/{bob_id}", json={"email": "hijacked@example.com"}, headers=alice
+    )
+    assert patched.status_code == 403
+
+    deleted = await client.delete(f"/users/{bob_id}", headers=alice)
+    assert deleted.status_code == 403
+
+    # Bob's account is untouched and still reachable by Bob.
+    still_there = await client.get(f"/users/{bob_id}", headers=bob_headers)
+    assert still_there.status_code == 200
+    assert still_there.json()["email"] == "bob@example.com"
 
 
 async def test_password_never_returned(client: AsyncClient) -> None:
     headers = await auth_headers(client)
     response = await client.get("/users", headers=headers)
     assert response.status_code == 200
+    assert len(response.json()) == 1
     assert all("password" not in user for user in response.json())
 
 

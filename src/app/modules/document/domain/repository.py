@@ -20,6 +20,10 @@ class DocumentRepository(Protocol):
 
     async def save_chunks(self, chunks: list[Chunk]) -> None: ...
 
+    async def replace_chunks(self, document: Document, chunks: list[Chunk]) -> None:
+        """Persist pending document edits and swap in ``chunks`` as its only chunks."""
+        ...
+
     async def stored_embedding_dimension(self) -> int | None:
         """Dimension of the persisted ``chunks.embedding`` column, if declared."""
         ...

@@ -20,6 +20,8 @@ defineProps<{
   searching: boolean
   libraryName: string
   health: HealthRead | null
+  /** Trimmed query that produced ``hits``; used for highlight and empty state. */
+  matchedQuery: string
 }>()
 
 const emit = defineEmits<{
@@ -55,12 +57,17 @@ const emit = defineEmits<{
       </p>
       <form class="flex gap-2" @submit.prevent="emit('search')">
         <Input v-model="queryText" placeholder="输入问题，返回相关切片" />
-        <Button type="submit" :disabled="searching">
+        <Button type="submit" :disabled="searching || !queryText.trim()">
           <Search class="size-4" />
           检索
         </Button>
       </form>
-      <QueryHitList :hits="hits" :searching="searching" />
+      <QueryHitList
+        :hits="hits"
+        :searching="searching"
+        :query="matchedQuery"
+        :searched="Boolean(matchedQuery)"
+      />
     </DialogContent>
   </Dialog>
 </template>

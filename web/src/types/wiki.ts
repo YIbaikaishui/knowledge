@@ -25,6 +25,16 @@ export type DocumentCreate = {
   library_id?: number | null
 }
 
+export type DocumentUpdate = {
+  title?: string
+  content?: string
+}
+
+/** Payload emitted by the ingest dialog: pasted text or an uploaded text file. */
+export type IngestPayload =
+  | { kind: 'text'; title: string; content: string }
+  | { kind: 'file'; title: string; file: File }
+
 export type QueryHit = {
   chunk_id: number
   document_id: number

@@ -71,9 +71,15 @@ If `uv sync` says the package is not a Python project, the submodule is not init
 | POST | `/auth/register` | public |
 | POST | `/auth/login` | public → `{ access_token, token_type }` |
 | GET | `/auth/me` | Bearer |
-| CRUD | `/users`, `/users/{id}` | Bearer (`CurrentUser`) |
+| GET | `/users` | Bearer → only the caller's own account |
+| POST | `/users` | Bearer → always 403; accounts are created via `/auth/register` |
+| GET/PATCH/DELETE | `/users/{id}` | Bearer, self only (other users → 403, missing → 404) |
 | GET/POST/PATCH/DELETE | `/libraries` | Bearer |
-| POST/GET/DELETE | `/documents` | Bearer |
+| POST | `/documents` | Bearer (JSON `{title, content, library_id?}`) |
+| POST | `/documents/upload` | Bearer (multipart `file` + optional `title`, `library_id`; UTF-8 text ≤ 2 MB) |
+| GET | `/documents` | Bearer |
+| GET/PATCH/DELETE | `/documents/{id}` | Bearer; PATCH edits `title`/`content`, content changes re-chunk + re-embed |
+| POST | `/documents/{id}/reindex` | Bearer |
 | POST | `/queries` | Bearer → ranked **Chunks** |
 
 ### Module structure (vertical slices)
@@ -100,6 +106,8 @@ v1 has no LLM generation. Product language is in `CONTEXT.md` (**Library** / **D
 
 - A **User** owns **Libraries** (default library is created on first list/ingest). **Documents** belong to one **Library**. **Chunks** are an implementation detail of ingest — no `/chunks` API.
 - Ingest: `POST /documents` with `{title, content, library_id?}`. Query: `POST /queries` with `{q, library_id?, top_k?}`. All require Bearer auth; isolation is per library owner.
+- File ingest: `POST /documents/upload` (`multipart/form-data`, needs `python-multipart`) accepts UTF-8 `.txt/.md/.markdown/.json/.csv` up to 2 MB; title defaults to the filename stem. `PATCH /documents/{id}` edits `title`/`content`; a content change re-chunks and re-embeds in one transaction (dimension mismatch → 409, old chunks kept).
+- Embedding writes go through `app/infrastructure/vector.py` `EmbeddingVector`; its `bind_expression` casts bound params to `vector` so SQLAlchemy's multi-row `insertmanyvalues` keeps working with the asyncpg pgvector codec.
 - Embeddings: `app/infrastructure/embeddings.py`. Default `EMBEDDING_PROVIDER=hash` (deterministic, for tests/first run). Set `openai` plus `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` for real semantic search (OpenAI-compatible, including Ollama).
 - PostgreSQL + pgvector is required (`make db`). Embeddings live in a `vector` column; retrieval uses cosine distance (`<=>`). `create_all` plus `CREATE EXTENSION vector` and an HNSW index run in `init_db()`.
 - Do not add a `chunk`, `embedding`, or `rag` domain feature (they are infrastructure/application concerns only). Do not put LLM calls in v1 `QueryService`.

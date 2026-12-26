@@ -188,3 +188,340 @@ async def test_reindex_missing_document_returns_404(client: AsyncClient) -> None
 async def test_reindex_requires_auth(client: AsyncClient) -> None:
     response = await client.post("/documents/1/reindex")
     assert response.status_code == 401
+
+
+async def test_ingest_long_document_splits_into_multiple_chunks(
+    client: AsyncClient, db_engine: AsyncEngine
+) -> None:
+    headers = await auth_headers(client)
+    content = "The quick brown fox jumps over the lazy dog. " * 30
+    response = await client.post(
+        "/documents", json={"title": "Long", "content": content}, headers=headers
+    )
+    assert response.status_code == 201
+    document_id = response.json()["id"]
+    expected = split_text(content, settings.chunk_size, settings.chunk_overlap)
+    assert len(expected) > 1
+    chunks = await _chunk_embeddings(db_engine, document_id)
+    assert len(chunks) == len(expected)
+
+
+async def test_upload_markdown_derives_title_and_is_searchable(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    response = await client.post(
+        "/documents/upload",
+        files={"file": ("notes.md", "# 猫\n\nCats sleep in sunbeams.".encode(), "text/markdown")},
+        headers=headers,
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["title"] == "notes"
+    assert body["content"] == "# 猫\n\nCats sleep in sunbeams."
+    assert body["status"] == "ready"
+
+    listing = await client.get("/documents", headers=headers)
+    assert [item["title"] for item in listing.json()] == ["notes"]
+
+    hits = await client.post(
+        "/queries", json={"q": "# 猫\n\nCats sleep in sunbeams.", "top_k": 3}, headers=headers
+    )
+    assert hits.status_code == 200
+    assert hits.json()["items"][0]["document_id"] == body["id"]
+
+
+async def test_upload_accepts_explicit_title_library_and_all_supported_suffixes(
+    client: AsyncClient,
+) -> None:
+    headers = await auth_headers(client)
+    created_library = await client.post("/libraries", json={"name": "Uploads"}, headers=headers)
+    library_id = created_library.json()["id"]
+
+    suffixes = (".txt", ".md", ".markdown", ".json", ".csv")
+    for index, suffix in enumerate(suffixes):
+        response = await client.post(
+            "/documents/upload",
+            files={"file": (f"data{suffix}", f"payload {index}".encode(), "text/plain")},
+            data={"title": f"Upload {index}", "library_id": str(library_id)},
+            headers=headers,
+        )
+        assert response.status_code == 201, (suffix, response.text)
+        body = response.json()
+        assert body["title"] == f"Upload {index}"
+        assert body["library_id"] == library_id
+        assert body["content"] == f"payload {index}"
+
+    listing = await client.get("/documents", params={"library_id": library_id}, headers=headers)
+    assert len(listing.json()) == len(suffixes)
+
+
+async def test_upload_blank_title_falls_back_to_filename_stem(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    response = await client.post(
+        "/documents/upload",
+        files={"file": ("meeting.notes.txt", b"Action items for Friday.", "text/plain")},
+        data={"title": "   "},
+        headers=headers,
+    )
+    assert response.status_code == 201
+    assert response.json()["title"] == "meeting.notes"
+
+
+async def test_upload_rejects_unsupported_extension(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    for filename in ("report.pdf", "archive.zip", "noext", ".txt"):
+        response = await client.post(
+            "/documents/upload",
+            files={"file": (filename, b"plain bytes", "application/octet-stream")},
+            headers=headers,
+        )
+        assert response.status_code == 415, filename
+        assert "Unsupported file type" in response.json()["detail"]
+
+
+async def test_upload_rejects_binary_and_non_utf8_text(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+
+    non_utf8 = await client.post(
+        "/documents/upload",
+        files={"file": ("garbled.txt", b"\xff\xfe\x80\x81", "text/plain")},
+        headers=headers,
+    )
+    assert non_utf8.status_code == 400
+    assert "UTF-8" in non_utf8.json()["detail"]
+
+    binary = await client.post(
+        "/documents/upload",
+        files={"file": ("blob.txt", b"abc\x00def\x00", "text/plain")},
+        headers=headers,
+    )
+    assert binary.status_code == 400
+    assert "binary" in binary.json()["detail"].lower()
+
+    stale = await client.get("/documents", headers=headers)
+    assert stale.json() == []
+
+
+async def test_upload_rejects_empty_file(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    for raw in (b"", b"   \n\t  "):
+        response = await client.post(
+            "/documents/upload",
+            files={"file": ("empty.txt", raw, "text/plain")},
+            headers=headers,
+        )
+        assert response.status_code == 400
+        assert "no text content" in response.json()["detail"]
+
+
+async def test_upload_rejects_oversized_file(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    response = await client.post(
+        "/documents/upload",
+        files={"file": ("big.txt", b"a" * (2 * 1024 * 1024 + 1), "text/plain")},
+        headers=headers,
+    )
+    assert response.status_code == 413
+    assert "2 MB" in response.json()["detail"]
+
+
+async def test_upload_requires_auth_and_owned_library(client: AsyncClient) -> None:
+    anonymous = await client.post(
+        "/documents/upload", files={"file": ("notes.txt", b"hello", "text/plain")}
+    )
+    assert anonymous.status_code == 401
+
+    alice = await auth_headers(client, "alice@example.com")
+    libraries = await client.get("/libraries", headers=alice)
+    alice_lib = libraries.json()[0]["id"]
+    bob = await auth_headers(client, "bob@example.com")
+    response = await client.post(
+        "/documents/upload",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"library_id": str(alice_lib)},
+        headers=bob,
+    )
+    assert response.status_code == 404
+
+
+async def test_get_document_detail_and_cross_user_404(client: AsyncClient) -> None:
+    alice = await auth_headers(client, "alice@example.com")
+    created = await client.post(
+        "/documents",
+        json={"title": "Private", "content": "Alice-only notes."},
+        headers=alice,
+    )
+    document_id = created.json()["id"]
+
+    detail = await client.get(f"/documents/{document_id}", headers=alice)
+    assert detail.status_code == 200
+    assert detail.json()["content"] == "Alice-only notes."
+    assert detail.json()["title"] == "Private"
+
+    bob = await auth_headers(client, "bob@example.com")
+    hidden = await client.get(f"/documents/{document_id}", headers=bob)
+    assert hidden.status_code == 404
+
+
+async def test_patch_title_only_keeps_content_and_chunks(
+    client: AsyncClient, db_engine: AsyncEngine
+) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents",
+        json={"title": "Old title", "content": "Cats sleep in sunbeams."},
+        headers=headers,
+    )
+    document_id = created.json()["id"]
+    chunks_before = await _chunk_embeddings(db_engine, document_id)
+
+    renamed = await client.patch(
+        f"/documents/{document_id}", json={"title": "  New title  "}, headers=headers
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "New title"
+    assert renamed.json()["content"] == "Cats sleep in sunbeams."
+    assert await _chunk_embeddings(db_engine, document_id) == chunks_before
+
+    blank = await client.patch(f"/documents/{document_id}", json={"title": "   "}, headers=headers)
+    assert blank.status_code == 422
+
+    noop = await client.patch(f"/documents/{document_id}", json={}, headers=headers)
+    assert noop.status_code == 200
+    assert noop.json()["title"] == "New title"
+
+
+async def test_patch_content_rechunks_and_search_hits_new_content(
+    client: AsyncClient, db_engine: AsyncEngine
+) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents",
+        json={"title": "Notes", "content": "Cats sleep in sunbeams."},
+        headers=headers,
+    )
+    document_id = created.json()["id"]
+    chunks_before = await _chunk_embeddings(db_engine, document_id)
+
+    new_content = "Quantum computing relies on qubits and superposition."
+    updated = await client.patch(
+        f"/documents/{document_id}",
+        json={"title": "Quantum", "content": new_content},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["title"] == "Quantum"
+    assert updated.json()["content"] == new_content
+
+    detail = await client.get(f"/documents/{document_id}", headers=headers)
+    assert detail.json()["title"] == "Quantum"
+    assert detail.json()["content"] == new_content
+
+    chunks_after = await _chunk_embeddings(db_engine, document_id)
+    assert len(chunks_after) == 1
+    assert chunks_after != chunks_before
+
+    new_hits = await client.post("/queries", json={"q": new_content, "top_k": 5}, headers=headers)
+    assert new_hits.status_code == 200
+    items = new_hits.json()["items"]
+    assert [item["content"] for item in items] == [new_content]
+    assert items[0]["document_title"] == "Quantum"
+
+    old_hits = await client.post(
+        "/queries", json={"q": "Cats sleep in sunbeams.", "top_k": 5}, headers=headers
+    )
+    assert all("Cats" not in item["content"] for item in old_hits.json()["items"])
+
+
+async def test_patch_long_content_replaces_chunks_with_multiple_slices(
+    client: AsyncClient, db_engine: AsyncEngine
+) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents", json={"title": "Short", "content": "One line."}, headers=headers
+    )
+    document_id = created.json()["id"]
+    assert len(await _chunk_embeddings(db_engine, document_id)) == 1
+
+    long_content = "alpha-" * 200
+    updated = await client.patch(
+        f"/documents/{document_id}", json={"content": long_content}, headers=headers
+    )
+    assert updated.status_code == 200
+    chunks = await _chunk_embeddings(db_engine, document_id)
+    assert len(chunks) == len(split_text(long_content, settings.chunk_size, settings.chunk_overlap))
+    assert len(chunks) > 1
+
+
+async def test_patch_empty_content_rejected(client: AsyncClient) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents", json={"title": "Keep", "content": "Important notes."}, headers=headers
+    )
+    document_id = created.json()["id"]
+
+    whitespace = await client.patch(
+        f"/documents/{document_id}", json={"content": "   \n "}, headers=headers
+    )
+    assert whitespace.status_code == 400
+
+    empty_string = await client.patch(
+        f"/documents/{document_id}", json={"content": ""}, headers=headers
+    )
+    assert empty_string.status_code == 422
+
+    detail = await client.get(f"/documents/{document_id}", headers=headers)
+    assert detail.json()["content"] == "Important notes."
+
+
+async def test_patch_content_dimension_mismatch_returns_409_and_keeps_old_data(
+    client: AsyncClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = await auth_headers(client)
+    created = await client.post(
+        "/documents",
+        json={"title": "Cats", "content": "Cats sleep in sunbeams."},
+        headers=headers,
+    )
+    document_id = created.json()["id"]
+    chunks_before = await _chunk_embeddings(db_engine, document_id)
+
+    # The stored column is vector(1536); make the provider emit 8-dim vectors instead.
+    monkeypatch.setattr(settings, "embedding_dimension", 8)
+    response = await client.patch(
+        f"/documents/{document_id}",
+        json={"title": "Changed", "content": "New body that will not be stored."},
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    assert "dimension" in response.json()["detail"].lower()
+
+    detail = await client.get(f"/documents/{document_id}", headers=headers)
+    assert detail.json()["title"] == "Cats"
+    assert detail.json()["content"] == "Cats sleep in sunbeams."
+    assert await _chunk_embeddings(db_engine, document_id) == chunks_before
+
+
+async def test_patch_requires_owner_and_existing_document(client: AsyncClient) -> None:
+    alice = await auth_headers(client, "alice@example.com")
+    created = await client.post(
+        "/documents",
+        json={"title": "Alice", "content": "Alice-only notes."},
+        headers=alice,
+    )
+    document_id = created.json()["id"]
+
+    bob = await auth_headers(client, "bob@example.com")
+    forbidden = await client.patch(
+        f"/documents/{document_id}", json={"title": "Stolen"}, headers=bob
+    )
+    assert forbidden.status_code == 404
+
+    missing = await client.patch("/documents/999999", json={"title": "Nope"}, headers=alice)
+    assert missing.status_code == 404
+
+    anonymous = await client.patch(f"/documents/{document_id}", json={"title": "Anon"})
+    assert anonymous.status_code == 401
+
+    detail = await client.get(f"/documents/{document_id}", headers=alice)
+    assert detail.json()["title"] == "Alice"

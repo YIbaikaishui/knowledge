@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from sqlalchemy import cast
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import String, TypeDecorator, UserDefinedType
 
@@ -33,6 +34,16 @@ class EmbeddingVector(TypeDecorator):
 
     def load_dialect_impl(self, dialect: Dialect):
         return dialect.type_descriptor(PgVector(self.dim))
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        """Cast every bound parameter so batch inserts keep the pgvector codec.
+
+        SQLAlchemy's ``insertmanyvalues`` wraps multi-row inserts in an untyped
+        ``VALUES`` list for asyncpg, which then infers the embedding parameter as
+        ``text`` instead of ``vector`` and rejects a float list. An explicit cast
+        on the parameter keeps the inferred type ``vector`` on both paths.
+        """
+        return cast(bindvalue, PgVector(self.dim))
 
     def process_bind_param(self, value: list[float] | None, dialect: Dialect) -> Any:
         return value
