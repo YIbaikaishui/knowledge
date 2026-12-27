@@ -6,10 +6,10 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex h-8 min-w-0 items-center gap-2">
+  <div class="flex h-8 min-w-0 items-center gap-2.5">
     <label
       :for="$props.for"
-      class="text-muted-foreground w-16 shrink-0 text-right text-sm whitespace-nowrap"
+      class="text-muted-foreground w-16 shrink-0 text-right text-xs whitespace-nowrap"
     >
       {{ label }}：
     </label>

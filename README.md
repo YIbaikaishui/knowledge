@@ -1,6 +1,71 @@
-# Knowledge
+<div align="center">
 
-个人知识库应用：用户把文档导入自己的知识库（Library），系统自动切块并向量化，检索时以**混合检索**（pgvector 余弦 + PostgreSQL 关键词，RRF 融合，可切换 `hybrid` / `vector` / `keyword`）召回相关切片。配置 LLM 后可让模型严格基于召回切片作答并标注引用编号；未配置时自动降级为纯检索模式（不阻塞启动、不报 500）。外部工具可凭 **API Key** 访问 HTTP API，或通过 **MCP Server** 直接挂载到 Claude Code / Codex；项目文档可用 **增量同步 CLI** 按相对路径 + 内容哈希一条命令同步进知识库（未变化的文件零 embedding 开销）；项目偏好、决策与原子事实可通过 **Chat Memory**（M3）分层写入并复用同一套混合检索召回；检索效果可用 **评测 CLI**（M4，Recall@K / HitRate@K / MRR@K / NDCG@K）在黄金数据集上量化回归。领域术语见 `CONTEXT.md`，开发约定见 `AGENTS.md`，架构路线图与 M1–M4 规范见 `docs/specs/`，面试向架构总览见 [`docs/INTERVIEW.md`](docs/INTERVIEW.md)。
+# 企业自建RAG知识库
+
+**一站式私有化 RAG 知识底座：导入文档 → 切块向量化 → 混合检索（RRF）→ AI 引用问答 → 跨会话记忆**
+
+FastAPI · PostgreSQL + pgvector · Vue 3 · MCP Server · 零云依赖
+
+[![Backend](https://img.shields.io/badge/backend-FastAPI-009688)](#)
+[![DB](https://img.shields.io/badge/storage-PostgreSQL%20%2B%20pgvector-336791)](#)
+[![Frontend](https://img.shields.io/badge/frontend-Vue%203%20%2B%20Vite-42b883)](#)
+[![MCP](https://img.shields.io/badge/tools-MCP%207%20tools-3b5bdb)](#)
+[![License](https://img.shields.io/badge/license-MIT-blue)](#license)
+
+</div>
+
+## 这是什么
+
+企业自建RAG知识库把「文档知识」变成「可检索、可问答、可被 Agent 接入」的资产，并且**全部跑在你自己的基础设施上**：一条 `make start` 拉起 API、Web 控制台和本地 PostgreSQL + pgvector，数据、向量与记忆都不出内网。
+
+## 核心能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 🔀 **混合检索 + RRF** | pgvector 余弦语义召回 + PostgreSQL 关键词召回，RRF(k=60) 融合名次；`hybrid` / `vector` / `keyword` 可切换，每条命中带 `matched_by`、双路名次与 `rrf_score`，全程可解释。 |
+| 🔑 **API Key 访问** | 创建时只展示一次 `kb_...`，服务端仅存 SHA-256 摘要 + 8 位前缀；`X-API-Key` 或 `Bearer` 均可访问，吊销即生效。 |
+| 🧩 **MCP 7 工具** | 纯标准库 MCP Server（stdio JSON-RPC 2.0），Claude Code / Codex 直接挂载：知识库检索、问答、分块预览与 Chat Memory 读写。 |
+| 📦 **增量同步 CLI** | 按 `(库, 相对路径)` + 内容哈希对比，未变化的文件零 embedding；支持 `--dry-run` / `--prune` / `--json`。 |
+| 🧠 **Chat Memory** | L0 原始 / L1 事实 / L2 偏好·决策分层记忆，带 scope、tags、source_ref，复用同一套混合检索。 |
+| 📊 **检索评测 CLI (M4)** | 黄金数据集上计算 Recall@K / HitRate@K / MRR@K / NDCG@K，支持直连 PostgreSQL 或对运行中的 API 复评。 |
+| 🖥️ **企业级控制台** | Vue 3 + Tailwind 4 控制台：Wiki 工作台、Chat_Memory、API Key 三大页面，导入 / 检索 / 问答 / 分块预览全流程可视。 |
+| 🇨🇳 **中文优先 & 私有化** | 文档、界面与错误语义均为中文；可选接入任意 OpenAI 兼容 LLM / Ollama，未配置时优雅降级为纯检索模式。 |
+
+## 架构简图
+
+```text
+┌─────────────────────────────── 浏览器 / Claude Code / Codex ───────────────────────────────┐
+│  Vue 3 控制台 (web/)            MCP Server (mcp_server.py)        sync_cli.py / eval_cli.py    │
+└───────────────┬───────────────────────────┬───────────────────────────────┬─────────────────┘
+                │ HTTP /api (JWT)           │ HTTP + API Key                │ HTTP + API Key
+┌───────────────▼───────────────────────────▼───────────────────────────────▼─────────────────┐
+│                          FastAPI (src/app) · 垂直切片分层模块                                │
+│   auth · user · library · document · query · api_key · memory                                │
+│   application(用例/DTO) ─ domain(实体/仓储契约) ─ infrastructure(SQL/HTTP 适配) · api(路由)    │
+└───────────────┬─────────────────────────────────────────────┬───────────────────────────────┘
+                │ async SQLAlchemy                            │ OpenAI 兼容 HTTP
+┌───────────────▼──────────────────────────┐   ┌──────────────▼──────────────────────────────┐
+│ PostgreSQL 17 + pgvector（向量 / 关键词 / 记忆）│   │ Embedding（hash / openai / ollama）· LLM 可选 │
+└──────────────────────────────────────────┘   └─────────────────────────────────────────────┘
+```
+
+## 快速开始
+
+前置条件：`git`、`uv`（自动管理 Python 3.11）、Node.js + `pnpm`，以及 PostgreSQL 17 + pgvector（有 Docker 时 `make db` 自动拉起容器）。
+
+```bash
+git submodule update --init   # package/ 是 fastgen-cli 子模块
+make setup                    # .env / web/.env + Postgres + pnpm install + uv sync
+make dev                      # API http://localhost:8000 · Web http://localhost:5173
+```
+
+常用命令：`make test`（后端测试）· `make lint` / `make format`（ruff）· `make typecheck` / `make build`（前端），完整列表见下方表格与 `Makefile`。
+
+## 开源说明
+
+- 许可证：[MIT](LICENSE) © YIbaikaishui。
+- 仓库内所有示例密钥、邮箱、路径均为占位符；请复制 `.env.example` 到本地 `.env` 并填入你自己的凭据，**不要提交 `.env`**。
+- 欢迎 Issue / PR；提交前请跑 `make test`、`make lint`、`make typecheck`。
 
 ## 功能概览
 

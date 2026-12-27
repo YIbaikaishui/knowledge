@@ -1,6 +1,22 @@
 <script setup lang="ts">
-import { Eye, Pencil, Plus, RefreshCw, Search, Trash2, Upload } from '@lucide/vue'
+import {
+  BookOpen,
+  Eye,
+  FileText,
+  Hash,
+  Layers,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+} from '@lucide/vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import PageHeader from '@/components/console/PageHeader.vue'
+import StatStrip, { type StatItem } from '@/components/console/StatStrip.vue'
+import SystemStatus from '@/components/console/SystemStatus.vue'
 import { ProSearchField, ProTable, type ProColumn } from '@/components/pro-table'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -63,9 +79,9 @@ const {
 
 const columns: ProColumn[] = [
   { key: 'title', title: '文档标题', sortable: true, primary: true },
-  { key: 'chars', title: '字符数', width: '120px', align: 'right', sortable: true },
-  { key: 'created_at', title: '创建时间', width: '190px', sortable: true, primary: true },
-  { key: 'actions', title: '操作', width: '250px', align: 'center', hideable: false },
+  { key: 'chars', title: '字符数', width: '110px', align: 'right', sortable: true },
+  { key: 'created_at', title: '创建时间', width: '180px', sortable: true },
+  { key: 'actions', title: '操作', width: '236px', align: 'center', hideable: false },
 ]
 
 /** Draft values live in the search form; `applied` is what the table filters on. */
@@ -427,13 +443,68 @@ function preview(content: string) {
   const trimmed = content.trim()
   return trimmed.length > 400 ? `${trimmed.slice(0, 400)}…` : trimmed
 }
-</script>
+
+const totalChars = computed(() =>
+  documents.value.reduce((sum, document) => sum + document.content.length, 0),
+)
+
+const stats = computed<StatItem[]>(() => {
+  const modeLabel =
+    retrievalMode.value === 'hybrid'
+      ? '混合 RRF'
+      : retrievalMode.value === 'vector'
+        ? '语义'
+        : '关键词'
+  return [
+    {
+      label: '知识库',
+      value: formatNumber(libraries.value.length),
+      hint: currentLibrary.value?.name ?? '未选择',
+      tone: 'primary',
+      icon: Layers,
+    },
+    {
+      label: '文档',
+      value: formatNumber(documents.value.length),
+      hint: selected.value.length ? `已选 ${selected.value.length} 篇` : '当前知识库',
+      tone: 'sky',
+      icon: FileText,
+    },
+    {
+      label: '总字符',
+      value: formatNumber(totalChars.value),
+      hint: '全库正文合计',
+      tone: 'violet',
+      icon: Hash,
+    },
+    {
+      label: '检索模式',
+      value: modeLabel,
+      hint: health.value?.embedding_provider === 'hash' ? 'Hash 演示 embedding' : 'pgvector 语义',
+      tone: 'emerald',
+      icon: Sparkles,
+    },
+  ]
+})</script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
+  <div class="flex h-full min-h-0 flex-col gap-4">
+    <PageHeader
+      title="Wiki 知识库"
+      eyebrow="Knowledge Workspace"
+      description="导入文档、切块向量化，用混合检索（向量 + 关键词 · RRF）或 AI 问答召回你的企业知识。"
+      :icon="BookOpen"
+    >
+      <template #actions>
+        <SystemStatus />
+      </template>
+    </PageHeader>
+
+    <StatStrip :items="stats" class="shrink-0" />
+
     <p
       v-if="error || actionError"
-      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-md border px-3 py-2 text-sm"
+      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-lg border px-3 py-2 text-sm"
       role="alert"
     >
       {{ actionError || error }}
@@ -441,7 +512,7 @@ function preview(content: string) {
 
     <p
       v-if="actionNotice"
-      class="flex shrink-0 items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+      class="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
       role="status"
     >
       <span>{{ actionNotice }}</span>
@@ -457,10 +528,10 @@ function preview(content: string) {
 
     <p
       v-if="demoMode"
-      class="shrink-0 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      class="shrink-0 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
       role="status"
     >
-      演示模式：仅原文命中，配置真实 embedding 后生效
+      演示模式：当前使用 Hash embedding，仅原文命中。配置真实 embedding（如 Ollama）后语义检索生效。
     </p>
 
     <ProTable
@@ -485,7 +556,7 @@ function preview(content: string) {
           </Select>
         </ProSearchField>
         <ProSearchField label="文档标题" for="filter-title">
-          <Input id="filter-title" v-model="draft.title" class="h-8" placeholder="请输入" />
+          <Input id="filter-title" v-model="draft.title" class="h-8" placeholder="输入标题关键字…" />
         </ProSearchField>
       </template>
 
@@ -494,7 +565,12 @@ function preview(content: string) {
           <Upload class="size-3.5" />
           导入文档
         </Button>
-        <Button size="sm" variant="outline" @click="queryOpen = true">
+        <Button
+          size="sm"
+          variant="outline"
+          class="border-primary/30 text-primary hover:bg-primary/5"
+          @click="queryOpen = true"
+        >
           <Search class="size-3.5" />
           检索知识库
         </Button>
@@ -512,6 +588,7 @@ function preview(content: string) {
           <RefreshCw :class="['size-3.5', batchReindexing && 'animate-spin']" />
           {{ batchReindexing ? '重建中…' : '全部重建向量' }}
         </Button>
+        <span class="bg-border mx-0.5 h-5 w-px" aria-hidden="true" />
         <Button size="sm" variant="outline" @click="openCreateLibrary">
           <Plus class="size-3.5" />
           新建知识库
@@ -529,7 +606,7 @@ function preview(content: string) {
         <Button
           size="sm"
           variant="outline"
-          class="text-destructive"
+          class="text-destructive hover:bg-destructive/5"
           :disabled="!canManageCurrentLibrary"
           :title="canManageCurrentLibrary ? '删除当前知识库' : '默认知识库不可删除'"
           @click="askDeleteLibrary"
@@ -540,7 +617,7 @@ function preview(content: string) {
         <Button
           size="sm"
           variant="outline"
-          class="text-destructive"
+          class="text-destructive hover:bg-destructive/5"
           :disabled="selected.length === 0"
           @click="askDelete(selected.map(Number))"
         >
@@ -550,31 +627,40 @@ function preview(content: string) {
       </template>
 
       <template #cell-title="{ row }">
-        <div class="min-w-0">
-          <div class="truncate">{{ row.title }}</div>
-          <div
-            v-if="row.source_path"
-            class="mt-0.5 truncate font-mono text-xs font-normal text-muted-foreground"
-            :title="row.source_path"
+        <div class="flex min-w-0 items-center gap-2.5">
+          <span
+            class="bg-primary/8 text-primary flex size-8 shrink-0 items-center justify-center rounded-lg"
+            aria-hidden="true"
           >
-            {{ row.source_path }}
+            <FileText class="size-4" />
+          </span>
+          <div class="min-w-0">
+            <div class="text-foreground truncate font-medium">{{ row.title }}</div>
+            <div
+              v-if="row.source_path"
+              class="text-muted-foreground mt-0.5 truncate font-mono text-[11px] font-normal"
+              :title="row.source_path"
+            >
+              {{ row.source_path }}
+            </div>
+            <div v-else class="text-muted-foreground mt-0.5 text-[11px]">手动导入</div>
           </div>
         </div>
       </template>
 
       <template #cell-chars="{ row }">
-        {{ formatNumber(row.chars) }}
+        <span class="tnum text-muted-foreground text-xs">{{ formatNumber(row.chars) }}</span>
       </template>
 
       <template #cell-created_at="{ row }">
-        {{ formatDateTime(row.created_at) }}
+        <span class="tnum text-muted-foreground text-xs">{{ formatDateTime(row.created_at) }}</span>
       </template>
 
       <template #cell-actions="{ row }">
-        <div class="flex items-center justify-center gap-3">
+        <div class="flex items-center justify-center gap-1">
           <button
             type="button"
-            class="text-primary inline-flex cursor-pointer items-center gap-1 text-xs hover:underline"
+            class="text-muted-foreground hover:bg-primary/8 hover:text-primary inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
             title="查看与编辑文档"
             @click="openView(row)"
           >
@@ -583,17 +669,17 @@ function preview(content: string) {
           </button>
           <button
             type="button"
-            class="text-primary inline-flex cursor-pointer items-center gap-1 text-xs hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            class="text-muted-foreground hover:bg-primary/8 hover:text-primary inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
             title="按当前 embedding 模型重算该文档的切片向量"
             :disabled="reindexingId !== null || batchReindexing"
             @click="onReindex(row)"
           >
             <RefreshCw :class="['size-3.5', reindexingId === row.id && 'animate-spin']" />
-            {{ reindexingId === row.id ? '重建中' : '重建向量' }}
+            {{ reindexingId === row.id ? '重建中' : '重建' }}
           </button>
           <button
             type="button"
-            class="text-destructive inline-flex cursor-pointer items-center gap-1 text-xs hover:underline"
+            class="text-muted-foreground hover:bg-destructive/8 hover:text-destructive inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
             @click="askDelete([row.id])"
           >
             <Trash2 class="size-3.5" />
@@ -603,9 +689,12 @@ function preview(content: string) {
       </template>
 
       <template #expand="{ row }">
-        <p class="text-muted-foreground text-xs leading-relaxed whitespace-pre-wrap">
-          {{ preview(row.content) }}
-        </p>
+        <div class="rounded-lg border bg-background/60 p-3">
+          <p class="text-muted-foreground mb-1.5 text-[11px] font-medium">正文预览</p>
+          <p class="text-muted-foreground text-xs leading-relaxed whitespace-pre-wrap">
+            {{ preview(row.content) }}
+          </p>
+        </div>
       </template>
     </ProTable>
 

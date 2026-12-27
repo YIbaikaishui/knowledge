@@ -73,7 +73,7 @@ function submit() {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="flex max-h-[80svh] max-w-2xl flex-col">
+    <DialogContent class="flex max-h-[80svh] max-w-2xl flex-col overflow-hidden">
       <DialogHeader>
         <DialogTitle>检索记忆</DialogTitle>
         <DialogDescription>

@@ -67,8 +67,8 @@ watch([totalPages, page], ([last, current]) => {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 px-4 py-3 text-sm">
-    <span class="text-muted-foreground">共 {{ total }} 条</span>
+  <div class="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t bg-muted/20 px-4 py-2.5 text-sm">
+    <span class="text-muted-foreground text-xs">共 <span class="tnum font-medium text-foreground">{{ total }}</span> 条</span>
 
     <Select v-model="pageSize" class="w-24" trigger-class="h-7 text-xs">
       <option v-for="size in pageSizes" :key="size" :value="size">{{ size }}条/页</option>
@@ -77,7 +77,7 @@ watch([totalPages, page], ([last, current]) => {
     <nav class="flex items-center gap-1" aria-label="分页">
       <button
         type="button"
-        class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+        class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="page <= 1"
         aria-label="上一页"
         @click="goTo(page - 1)"
@@ -93,7 +93,7 @@ watch([totalPages, page], ([last, current]) => {
           :aria-current="item === page ? 'page' : undefined"
           :class="
             cn(
-              'flex h-7 min-w-7 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs transition-colors',
+              'tnum flex h-7 min-w-7 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs transition-colors',
               item === page
                 ? 'bg-primary text-primary-foreground font-medium'
                 : 'hover:bg-muted text-foreground',
@@ -107,7 +107,7 @@ watch([totalPages, page], ([last, current]) => {
 
       <button
         type="button"
-        class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+        class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="page >= totalPages"
         aria-label="下一页"
         @click="goTo(page + 1)"

@@ -9,7 +9,10 @@ const props = defineProps<{
 </script>
 
 <template>
-  <DialogTitle data-slot="dialog-title" :class="cn('text-lg leading-none font-semibold', props.class)">
+  <DialogTitle
+    data-slot="dialog-title"
+    :class="cn('text-base leading-tight font-semibold tracking-tight', props.class)"
+  >
     <slot />
   </DialogTitle>
 </template>

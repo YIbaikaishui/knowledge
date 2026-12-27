@@ -21,7 +21,7 @@ const props = defineProps<{
       :disabled="disabled"
       :class="
         cn(
-          'border-input bg-background focus-visible:border-ring focus-visible:ring-ring/30 h-8 w-full cursor-pointer appearance-none rounded-md border py-1 pr-7 pl-2.5 text-sm outline-none transition-[color,box-shadow] focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50',
+          'border-input bg-background hover:border-input/80 focus-visible:border-ring focus-visible:ring-ring/30 h-8 w-full cursor-pointer appearance-none rounded-md border py-1 pr-7 pl-2.5 text-sm outline-none transition-[color,box-shadow] focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50',
           props.triggerClass,
         )
       "

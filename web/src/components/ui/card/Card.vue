@@ -10,7 +10,12 @@ const props = defineProps<{
 <template>
   <div
     data-slot="card"
-    :class="cn('bg-card text-card-foreground rounded-xl border shadow-xs', props.class)"
+    :class="
+      cn(
+        'bg-card text-card-foreground rounded-xl border shadow-[0_1px_2px_rgba(16,26,48,0.04)]',
+        props.class,
+      )
+    "
   >
     <slot />
   </div>

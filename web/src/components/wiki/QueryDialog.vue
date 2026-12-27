@@ -73,9 +73,17 @@ function formatScore(score: number) {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="flex max-h-[80svh] max-w-2xl flex-col">
-      <DialogHeader>
-        <DialogTitle>检索知识库</DialogTitle>
+    <DialogContent class="flex max-h-[80svh] max-w-2xl flex-col overflow-hidden">
+      <DialogHeader class="pr-8">
+        <DialogTitle class="flex items-center gap-2">
+          <span
+            class="bg-primary/10 text-primary flex size-7 items-center justify-center rounded-lg"
+            aria-hidden="true"
+          >
+            <Search class="size-4" />
+          </span>
+          检索知识库
+        </DialogTitle>
         <DialogDescription>
           在「{{ libraryName }}」内召回相关切片，或让 AI 仅基于这些切片生成带引用的回答。
         </DialogDescription>
@@ -120,7 +128,7 @@ function formatScore(score: number) {
         <div class="flex shrink-0 flex-wrap items-center gap-2 text-xs">
           <span id="retrieval-mode-label" class="text-muted-foreground">检索模式</span>
           <div
-            class="bg-muted inline-flex rounded-md p-0.5"
+            class="bg-muted inline-flex rounded-lg p-0.5"
             role="radiogroup"
             aria-labelledby="retrieval-mode-label"
           >
@@ -185,7 +193,7 @@ function formatScore(score: number) {
           <div v-else class="flex min-h-0 flex-1 flex-col gap-2">
             <template v-if="askResult.mode === 'llm' && askResult.answer">
               <div class="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
-                <section class="rounded-lg border p-3" aria-label="AI 回答">
+                <section class="bg-primary/[0.03] border-primary/20 rounded-xl border p-3.5" aria-label="AI 回答">
                   <div class="text-primary mb-2 flex items-center gap-1.5 text-xs font-medium">
                     <Sparkles class="size-3.5" />
                     AI 回答
@@ -205,7 +213,7 @@ function formatScore(score: number) {
                       v-for="citation in askResult.citations"
                       :key="citation.ref"
                       type="button"
-                      class="hover:border-primary/50 hover:bg-primary/5 group flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-left transition-colors"
+                      class="hover:border-primary/50 hover:bg-primary/5 focus-visible:ring-ring/40 group flex cursor-pointer items-start gap-2 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2"
                       :title="`查看《${citation.title}》分块 #${citation.chunk_index + 1}`"
                       @click="emit('open-citation', citation)"
                     >

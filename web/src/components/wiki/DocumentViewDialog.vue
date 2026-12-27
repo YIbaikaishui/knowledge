@@ -136,7 +136,7 @@ function save() {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="flex max-h-[85svh] max-w-2xl flex-col">
+    <DialogContent class="flex max-h-[85svh] max-w-2xl flex-col overflow-hidden">
       <DialogHeader>
         <DialogTitle class="pr-6 truncate">
           {{ editing ? '编辑文档' : (document?.title ?? '文档详情') }}

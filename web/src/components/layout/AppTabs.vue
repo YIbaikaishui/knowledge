@@ -51,20 +51,25 @@ function closeAll() {
         :key="tab.path"
         :class="
           cn(
-            'flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm border px-2.5 text-xs transition-colors',
+            'group flex h-7 shrink-0 items-center gap-1 rounded-md border px-2.5 text-xs transition-colors',
             route.path === tab.path
-              ? 'border-primary/40 bg-accent text-primary'
-              : 'border-border text-muted-foreground hover:text-foreground bg-background',
+              ? 'border-primary/30 bg-primary/8 text-primary font-medium'
+              : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground',
           )
         "
       >
+        <span
+          v-if="route.path === tab.path"
+          class="bg-primary size-1.5 rounded-full"
+          aria-hidden="true"
+        />
         <button type="button" class="cursor-pointer whitespace-nowrap" @click="activate(tab.path)">
           {{ tab.title }}
         </button>
         <button
           v-if="tab.path !== PINNED_PATH"
           type="button"
-          class="cursor-pointer rounded-full p-0.5 transition-colors hover:bg-black/10"
+          class="cursor-pointer rounded-full p-0.5 opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-black/10 focus-visible:opacity-100 dark:hover:bg-white/10"
           :aria-label="`关闭 ${tab.title}`"
           @click.stop="closeTab(tab.path)"
         >
@@ -75,12 +80,12 @@ function closeAll() {
 
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
-        <Button size="xs" class="shrink-0">
+        <Button size="xs" variant="ghost" class="text-muted-foreground shrink-0">
           更多
           <ChevronDown class="size-3" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent>
+      <DropdownMenuContent align="end">
         <DropdownMenuItem :disabled="route.path === PINNED_PATH" @click="closeTab(route.path)">
           关闭当前
         </DropdownMenuItem>

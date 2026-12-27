@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, RefreshCw, Search } from '@lucide/vue'
+import { ChevronDown, RefreshCw, Search, SlidersHorizontal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
@@ -19,6 +19,16 @@ const emit = defineEmits<{
 <template>
   <Card class="shrink-0 px-4 py-3">
     <form class="flex items-start gap-4" @submit.prevent="emit('search')">
+      <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+        <span
+          class="bg-primary/8 text-primary flex size-7 items-center justify-center rounded-lg"
+          aria-hidden="true"
+        >
+          <SlidersHorizontal class="size-3.5" />
+        </span>
+        <span class="text-muted-foreground hidden text-xs font-medium sm:block">筛选</span>
+      </div>
+
       <div
         :class="
           cn(
@@ -43,7 +53,7 @@ const emit = defineEmits<{
           type="button"
           size="sm"
           variant="ghost"
-          class="text-primary"
+          class="text-muted-foreground"
           @click="expanded = !expanded"
         >
           {{ expanded ? '收起' : '展开' }}

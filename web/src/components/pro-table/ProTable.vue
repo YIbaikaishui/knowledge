@@ -161,12 +161,12 @@ function toggleColumn(key: string) {
     </ProSearchForm>
 
     <Card class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div class="flex shrink-0 flex-wrap items-center gap-2 px-4 py-3">
+      <div class="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <slot name="toolbar" />
         <div class="ml-auto flex items-center gap-1">
           <button
             type="button"
-            class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors"
+            class="hover:bg-muted focus-visible:ring-ring/40 flex size-7.5 cursor-pointer items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-2"
             aria-label="刷新"
             title="刷新"
             @click="emit('refresh')"
@@ -178,7 +178,7 @@ function toggleColumn(key: string) {
             <DropdownMenuTrigger as-child>
               <button
                 type="button"
-                class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors"
+                class="hover:bg-muted focus-visible:ring-ring/40 flex size-7.5 cursor-pointer items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-2"
                 aria-label="列设置"
                 title="列设置"
               >
@@ -186,7 +186,7 @@ function toggleColumn(key: string) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent class="p-2">
-              <p class="text-muted-foreground px-1 pb-1.5 text-xs">显示列</p>
+              <p class="text-muted-foreground px-1.5 pt-0.5 pb-1.5 text-[11px] font-medium tracking-wide">显示列</p>
               <label
                 v-for="column in columns"
                 :key="column.key"
@@ -204,7 +204,7 @@ function toggleColumn(key: string) {
 
           <button
             type="button"
-            class="hover:bg-muted flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors"
+            class="hover:bg-muted focus-visible:ring-ring/40 flex size-7.5 cursor-pointer items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-2"
             :aria-pressed="compact"
             aria-label="行密度"
             title="行密度"
@@ -218,7 +218,7 @@ function toggleColumn(key: string) {
             type="button"
             :class="
               cn(
-                'flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors',
+                'flex size-7.5 cursor-pointer items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-2',
                 searchVisible ? 'text-primary bg-accent' : 'hover:bg-muted',
               )
             "
@@ -234,8 +234,8 @@ function toggleColumn(key: string) {
 
       <div class="scrollbar-thin min-h-0 flex-1 overflow-auto border-t">
         <table class="w-full border-collapse text-sm">
-          <thead class="bg-table-head sticky top-0 z-10">
-            <tr class="text-foreground">
+          <thead class="bg-table-head sticky top-0 z-10 [&_th]:text-[12px] [&_th]:font-medium [&_th]:text-muted-foreground">
+            <tr>
               <th v-if="selectable" class="w-10 border-b px-3 py-2.5">
                 <Checkbox
                   :model-value="allSelected"
@@ -293,18 +293,18 @@ function toggleColumn(key: string) {
 
           <tbody>
             <tr v-if="loading">
-              <td :colspan="columnSpan" class="text-muted-foreground px-3 py-12 text-center">
+              <td :colspan="columnSpan" class="text-muted-foreground px-3 py-14 text-center text-sm">
                 加载中…
               </td>
             </tr>
             <tr v-else-if="pagedRows.length === 0">
-              <td :colspan="columnSpan" class="text-muted-foreground px-3 py-12 text-center">
+              <td :colspan="columnSpan" class="text-muted-foreground px-3 py-14 text-center text-sm">
                 {{ emptyText }}
               </td>
             </tr>
 
             <template v-for="(row, rowIndex) in pagedRows" v-else :key="rowKey(row)">
-              <tr class="hover:bg-muted/60 transition-colors">
+              <tr class="hover:bg-primary/[0.035] transition-colors">
                 <td :class="cn('border-b px-3', compact ? 'py-1.5' : 'py-2.5')">
                   <Checkbox
                     v-if="selectable"
@@ -361,8 +361,8 @@ function toggleColumn(key: string) {
                   </slot>
                 </td>
               </tr>
-              <tr v-if="expandable && expandedKeys.includes(rowKey(row))" class="bg-muted/40">
-                <td :colspan="columnSpan" class="border-b px-6 py-3">
+              <tr v-if="expandable && expandedKeys.includes(rowKey(row))" class="bg-muted/30">
+                <td :colspan="columnSpan" class="border-b px-4 py-3">
                   <slot name="expand" :row="row" />
                 </td>
               </tr>

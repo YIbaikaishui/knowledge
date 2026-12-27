@@ -1,6 +1,18 @@
 <script setup lang="ts">
-import { Brain, Pencil, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
+import {
+  Brain,
+  Layers3,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Tags,
+  Trash2,
+} from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
+import PageHeader from '@/components/console/PageHeader.vue'
+import StatStrip, { type StatItem } from '@/components/console/StatStrip.vue'
+import SystemStatus from '@/components/console/SystemStatus.vue'
 import MemoryFormDialog from '@/components/chat-memory/MemoryFormDialog.vue'
 import MemorySearchDialog from '@/components/chat-memory/MemorySearchDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -16,6 +28,7 @@ import type { MemoryCreate, MemoryRead } from '@/types/memory'
 const {
   memories,
   knownScopes,
+  health,
   demoMode,
   loading,
   error,
@@ -115,6 +128,44 @@ function askDelete(memory: MemoryRead) {
   confirmOpen.value = true
 }
 
+const memoryStats = computed<StatItem[]>(() => {
+  const counts = { raw: 0, fact: 0, preference: 0, decision: 0 } as Record<string, number>
+  for (const memory of memories.value) {
+    counts[memory.layer] = (counts[memory.layer] ?? 0) + 1
+  }
+  const scopes = new Set(memories.value.map((memory) => memory.scope))
+  return [
+    {
+      label: '记忆总数',
+      value: memories.value.length,
+      hint: hasFilters.value ? '已筛选' : '全部层级',
+      tone: 'primary',
+      icon: Brain,
+    },
+    {
+      label: 'L1 事实',
+      value: counts.fact ?? 0,
+      hint: `L2 偏好 ${counts.preference ?? 0} · 决策 ${counts.decision ?? 0}`,
+      tone: 'emerald',
+      icon: Layers3,
+    },
+    {
+      label: 'Scope',
+      value: scopes.size,
+      hint: [...scopes].slice(0, 2).join(' · ') || 'global',
+      tone: 'violet',
+      icon: Tags,
+    },
+    {
+      label: '写入来源',
+      value: 'MCP / 页面',
+      hint: health.value?.embedding_provider === 'hash' ? 'Hash 演示 embedding' : '向量 + 关键词',
+      tone: 'sky',
+      icon: Search,
+    },
+  ]
+})
+
 async function confirmDelete() {
   const target = pendingDelete.value
   if (!target) {
@@ -137,10 +188,34 @@ async function confirmDelete() {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
+  <div class="flex h-full min-h-0 flex-col gap-4">
+    <PageHeader
+      title="Chat_Memory"
+      eyebrow="Layered Memory"
+      description="跨会话沉淀项目偏好、决策与原子事实：L0 原始 / L1 事实 / L2 偏好·决策，复用同一套混合检索；Claude Code / Codex 可通过 MCP 读写。"
+      :icon="Brain"
+    >
+      <template #actions>
+        <Button size="sm" variant="outline" :disabled="loading" @click="load">
+          <RefreshCw :class="['size-3.5', loading && 'animate-spin']" />
+          刷新
+        </Button>
+        <Button size="sm" variant="outline" class="border-primary/30 text-primary hover:bg-primary/5" @click="searchOpen = true">
+          <Search class="size-3.5" />
+          检索记忆
+        </Button>
+        <Button size="sm" @click="openCreate">
+          <Plus class="size-3.5" />
+          新建记忆
+        </Button>
+      </template>
+    </PageHeader>
+
+    <SystemStatus class="shrink-0" />
+
     <p
       v-if="error || actionError"
-      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-md border px-3 py-2 text-sm"
+      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-lg border px-3 py-2 text-sm"
       role="alert"
     >
       {{ actionError || error }}
@@ -164,54 +239,25 @@ async function confirmDelete() {
 
     <p
       v-if="demoMode"
-      class="shrink-0 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      class="shrink-0 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
       role="status"
     >
       演示模式：仅原文命中，配置真实 embedding 后生效
     </p>
 
-    <Card class="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <span
-            class="bg-primary/10 text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-md"
-          >
-            <Brain class="size-4" />
-          </span>
-          <div class="min-w-0">
-            <h1 class="text-sm font-semibold">Chat_Memory</h1>
-            <p class="text-muted-foreground text-xs">
-              跨会话沉淀的项目偏好、决策与原子事实：分层 L0 原始 / L1 事实 / L2 偏好·决策，支持混合检索；Claude
-              Code / Codex 可通过 MCP 工具读写。
-            </p>
-          </div>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <Button size="sm" variant="outline" :disabled="loading" @click="load">
-            <RefreshCw :class="['size-3.5', loading && 'animate-spin']" />
-            刷新
-          </Button>
-          <Button size="sm" variant="outline" @click="searchOpen = true">
-            <Search class="size-3.5" />
-            检索记忆
-          </Button>
-          <Button size="sm" @click="openCreate">
-            <Plus class="size-3.5" />
-            新建记忆
-          </Button>
-        </div>
-      </div>
+    <StatStrip :items="memoryStats" class="shrink-0" />
 
-      <div class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5">
+    <Card class="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
+      <div class="flex flex-wrap items-center gap-3 border-b bg-muted/20 px-4 py-2.5">
         <div class="flex items-center gap-1.5 text-xs">
-          <label for="memory-filter-scope" class="text-muted-foreground">Scope</label>
+          <label for="memory-filter-scope" class="text-muted-foreground font-medium">Scope</label>
           <Select id="memory-filter-scope" v-model="filters.scope" class="w-44">
             <option value="">全部 scope</option>
             <option v-for="item in knownScopes" :key="item" :value="item">{{ item }}</option>
           </Select>
         </div>
         <div class="flex items-center gap-1.5 text-xs">
-          <label for="memory-filter-layer" class="text-muted-foreground">层级</label>
+          <label for="memory-filter-layer" class="text-muted-foreground font-medium">层级</label>
           <Select id="memory-filter-layer" v-model="filters.layer" class="w-44">
             <option value="">全部层级</option>
             <option v-for="option in MEMORY_LAYERS" :key="option.value" :value="option.value">
@@ -220,7 +266,7 @@ async function confirmDelete() {
           </Select>
         </div>
         <span class="text-muted-foreground ml-auto text-xs">
-          共 {{ memories.length }} 条{{ hasFilters ? '（已筛选）' : '' }}
+          共 <span class="tnum text-foreground font-medium">{{ memories.length }}</span> 条{{ hasFilters ? '（已筛选）' : '' }}
         </span>
       </div>
 
@@ -233,7 +279,7 @@ async function confirmDelete() {
         </p>
         <p
           v-else-if="!loading && memories.length === 0"
-          class="text-muted-foreground py-12 text-center text-sm"
+          class="text-muted-foreground py-14 text-center text-sm"
         >
           {{
             hasFilters
@@ -245,7 +291,7 @@ async function confirmDelete() {
           <article
             v-for="memory in memories"
             :key="memory.id"
-            class="hover:border-primary/40 flex flex-col gap-2 rounded-lg border p-3 transition-colors"
+            class="hover:border-primary/40 hover:shadow-[0_2px_10px_-4px_rgba(16,26,48,0.12)] flex flex-col gap-2 rounded-xl border bg-card p-3.5 transition-[border-color,box-shadow]"
             data-testid="memory-card"
           >
             <div class="flex flex-wrap items-center gap-1.5 text-xs">

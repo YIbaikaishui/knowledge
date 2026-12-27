@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { KeyRound, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { CheckCircle2, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
+import PageHeader from '@/components/console/PageHeader.vue'
+import StatStrip, { type StatItem } from '@/components/console/StatStrip.vue'
+import SystemStatus from '@/components/console/SystemStatus.vue'
 import ApiKeyCreateDialog from '@/components/api-keys/ApiKeyCreateDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -11,6 +14,38 @@ import { formatDateTime } from '@/lib/format'
 import type { ApiKeyCreated, ApiKeyRead } from '@/types/api-key'
 
 const { keys, loading, error, load, create, revoke } = useApiKeys()
+
+const usedCount = computed(() => keys.value.filter((key) => key.last_used_at).length)
+const keyStats = computed<StatItem[]>(() => [
+  {
+    label: '有效 Key',
+    value: keys.value.length,
+    hint: '吊销后立即 401',
+    tone: 'primary',
+    icon: KeyRound,
+  },
+  {
+    label: '已使用',
+    value: usedCount.value,
+    hint: keys.value.length ? `${keys.value.length - usedCount.value} 个未使用` : '暂无 Key',
+    tone: 'emerald',
+    icon: CheckCircle2,
+  },
+  {
+    label: '存储方式',
+    value: 'SHA-256',
+    hint: '仅存摘要 + 8 位前缀',
+    tone: 'violet',
+    icon: ShieldCheck,
+  },
+  {
+    label: '认证头',
+    value: 'X-API-Key',
+    hint: '或 Bearer kb_…',
+    tone: 'sky',
+    icon: KeyRound,
+  },
+])
 
 const createOpen = ref(false)
 const creating = ref(false)
@@ -85,17 +120,30 @@ async function confirmRevoke() {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
+  <div class="flex h-full min-h-0 flex-col gap-4">
+    <PageHeader
+      title="API Key"
+      eyebrow="Machine Access"
+      description="用于 MCP Server、CLI 与外部脚本访问知识库。服务端只存 SHA-256 摘要，完整 Key 仅在创建时展示一次。"
+      :icon="KeyRound"
+    >
+      <template #actions>
+        <SystemStatus />
+      </template>
+    </PageHeader>
+
+    <StatStrip :items="keyStats" class="shrink-0" />
+
     <p
       v-if="error || actionError"
-      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-md border px-3 py-2 text-sm"
+      class="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-lg border px-3 py-2 text-sm"
       role="alert"
     >
       {{ actionError || error }}
     </p>
     <p
       v-if="notice"
-      class="flex shrink-0 items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+      class="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
       role="status"
     >
       <span>{{ notice }}</span>
@@ -110,22 +158,15 @@ async function confirmRevoke() {
     </p>
 
     <Card class="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <span
-            class="bg-primary/10 text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-md"
-          >
-            <KeyRound class="size-4" />
-          </span>
-          <div class="min-w-0">
-            <h1 class="text-sm font-semibold">API Key</h1>
-            <p class="text-muted-foreground text-xs">
-              用于 MCP Server、CLI 与外部脚本访问知识库。服务端只存 SHA-256 摘要，完整 Key
-              仅在创建时展示一次。
-            </p>
-          </div>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
+      <div class="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
+        <span class="text-sm font-medium">凭据列表</span>
+        <span
+          class="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[11px]"
+          data-testid="api-key-count"
+        >
+          {{ keys.length }} 个有效
+        </span>
+        <div class="ml-auto flex items-center gap-2">
           <Button size="sm" variant="outline" :disabled="loading" @click="load">
             <RefreshCw :class="['size-3.5', loading && 'animate-spin']" />
             刷新
@@ -139,33 +180,57 @@ async function confirmRevoke() {
 
       <div class="scrollbar-thin min-h-0 flex-1 overflow-auto">
         <table class="w-full text-sm">
-          <thead class="bg-muted/50 text-muted-foreground sticky top-0 z-10 text-xs">
+          <thead
+            class="bg-table-head text-muted-foreground sticky top-0 z-10 [&_th]:text-[12px] [&_th]:font-medium"
+          >
             <tr>
-              <th class="px-4 py-2.5 text-left font-medium">名称</th>
-              <th class="px-4 py-2.5 text-left font-medium">Key 前缀</th>
-              <th class="px-4 py-2.5 text-left font-medium">创建时间</th>
-              <th class="px-4 py-2.5 text-left font-medium">最后使用时间</th>
-              <th class="px-4 py-2.5 text-right font-medium">操作</th>
+              <th class="border-b px-4 py-2.5 text-left">名称</th>
+              <th class="border-b px-4 py-2.5 text-left">Key 前缀</th>
+              <th class="border-b px-4 py-2.5 text-left">创建时间</th>
+              <th class="border-b px-4 py-2.5 text-left">最后使用时间</th>
+              <th class="border-b px-4 py-2.5 text-right">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="key in keys" :key="key.id" class="hover:bg-muted/30 border-t">
-              <td class="px-4 py-2.5 font-medium">{{ key.name }}</td>
-              <td class="px-4 py-2.5">
-                <code class="bg-muted rounded px-1.5 py-0.5 font-mono text-xs"
+            <tr
+              v-for="key in keys"
+              :key="key.id"
+              class="hover:bg-primary/[0.035] border-b transition-colors"
+            >
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-2.5">
+                  <span
+                    class="bg-primary/8 text-primary flex size-8 shrink-0 items-center justify-center rounded-lg"
+                    aria-hidden="true"
+                  >
+                    <KeyRound class="size-4" />
+                  </span>
+                  <span class="font-medium">{{ key.name }}</span>
+                </div>
+              </td>
+              <td class="px-4 py-3">
+                <code
+                  class="bg-muted text-muted-foreground rounded-md border px-2 py-1 font-mono text-xs"
                   >{{ key.key_prefix }}••••••••••••</code
                 >
               </td>
-              <td class="text-muted-foreground px-4 py-2.5 text-xs">
+              <td class="text-muted-foreground tnum px-4 py-3 text-xs">
                 {{ formatDateTime(key.created_at) }}
               </td>
-              <td class="text-muted-foreground px-4 py-2.5 text-xs">
-                {{ key.last_used_at ? formatDateTime(key.last_used_at) : '从未使用' }}
+              <td class="tnum px-4 py-3 text-xs">
+                <span
+                  v-if="key.last_used_at"
+                  class="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"
+                >
+                  <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  {{ formatDateTime(key.last_used_at) }}
+                </span>
+                <span v-else class="text-muted-foreground">从未使用</span>
               </td>
-              <td class="px-4 py-2.5 text-right">
+              <td class="px-4 py-3 text-right">
                 <button
                   type="button"
-                  class="text-destructive inline-flex cursor-pointer items-center gap-1 text-xs hover:underline"
+                  class="text-muted-foreground hover:bg-destructive/8 hover:text-destructive inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
                   @click="askRevoke(key)"
                 >
                   <Trash2 class="size-3.5" />
@@ -174,13 +239,27 @@ async function confirmRevoke() {
               </td>
             </tr>
             <tr v-if="!loading && keys.length === 0">
-              <td colspan="5" class="text-muted-foreground px-4 py-12 text-center text-sm">
-                还没有 API Key。点击「创建 API Key」生成第一个，用于挂载 MCP Server 或调用 HTTP
-                API。
+              <td colspan="5" class="px-4 py-14 text-center">
+                <div class="mx-auto flex max-w-xs flex-col items-center gap-2">
+                  <span
+                    class="bg-primary/8 text-primary flex size-12 items-center justify-center rounded-2xl"
+                    aria-hidden="true"
+                  >
+                    <KeyRound class="size-5" />
+                  </span>
+                  <p class="text-foreground text-sm font-medium">还没有 API Key</p>
+                  <p class="text-muted-foreground text-xs leading-relaxed">
+                    创建第一个 Key，用于挂载 MCP Server、CLI 同步或调用 HTTP API。
+                  </p>
+                  <Button size="sm" class="mt-1" @click="openCreate">
+                    <Plus class="size-3.5" />
+                    创建 API Key
+                  </Button>
+                </div>
               </td>
             </tr>
             <tr v-if="loading && keys.length === 0">
-              <td colspan="5" class="text-muted-foreground px-4 py-12 text-center text-sm">
+              <td colspan="5" class="text-muted-foreground px-4 py-14 text-center text-sm">
                 加载中…
               </td>
             </tr>
